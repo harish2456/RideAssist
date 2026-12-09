@@ -2,6 +2,29 @@ import { Platform } from 'react-native';
 
 export const PRESET_MINIMUM_FARES = [100, 150, 200, 250, 300, 350, 400, 500] as const;
 
+export const NOTIFICATION_DELAY_OPTIONS = [1, 2, 3, 4, 5] as const;
+
+export const FARE_COMPARISON_OPTIONS = [
+  {
+    value: 'gte' as const,
+    symbol: '≥',
+    title: 'Greater than or equal to (≥)',
+    shortLabel: '≥ Min Fare',
+  },
+  {
+    value: 'gt' as const,
+    symbol: '>',
+    title: 'Greater than (>)',
+    shortLabel: '> Min Fare',
+  },
+  {
+    value: 'eq' as const,
+    symbol: '=',
+    title: 'Equal to (=)',
+    shortLabel: '= Exact Fare',
+  },
+] as const;
+
 export const VEHICLE_TYPE_OPTIONS = [
   { value: 'auto', label: 'Auto Rickshaw' },
   { value: 'bike', label: 'Bike / Scooter' },
@@ -52,6 +75,8 @@ export const UI_PREF_KEYS = {
   ONBOARDING_DONE: '@rideassist/ui/onboarding_done',
   THEME_MODE: '@rideassist/ui/theme_mode',
   API_BASE_URL: '@rideassist/ui/api_base_url',
+  FILTER_CONFIG: '@rideassist/ui/fare_location_filter_v1',
+  LOCAL_VEHICLES: '@rideassist/ui/local_vehicles_v1',
 } as const;
 
 export const SECURE_VAULT_KEYS = {

@@ -76,8 +76,48 @@ export interface AuthUser {
   createdAt?: string;
 }
 
+export type FareComparisonMethod = 'gte' | 'gt' | 'eq';
+
+export type RouteMatchStatus = 'not_applicable' | 'matched' | 'mismatch' | 'route_info_unavailable';
+
+export type VehicleStatus = 'active' | 'inactive' | 'maintenance';
+
+export interface DriverVehicle {
+  id: string;
+  registrationNumber: string;
+  vehicleType: VehicleType;
+  vehicleModel: string;
+  status: VehicleStatus;
+  isPrimary: boolean;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface SubscriptionHistoryItem {
+  id: string;
+  planCode: string;
+  planName: string;
+  billingCycle: 'trial' | 'monthly' | 'yearly';
+  startsAt: string;
+  expiresAt: string;
+  amountPaidInr: number;
+  paymentStatus: string;
+  refundStatus: string;
+  paymentId: string | null;
+  subscriptionStatus: SubscriptionStatus | string;
+  cancelledAt: string | null;
+  revokedReason: string | null;
+  createdAt: string;
+}
+
 export interface RidePreferences {
   minimumFareInr: number;
+  fareComparisonMethod: FareComparisonMethod;
+  notificationDelaySeconds: number;
+  locationFilterEnabled: boolean;
+  fromLocation: string | null;
+  toLocation: string | null;
+  filterConfigured: boolean;
   assistantActive: boolean;
   floatingOverlayEnabled: boolean;
   soundAlertsEnabled: boolean;
@@ -231,6 +271,8 @@ export interface AndroidPermissionStatus {
   overlayPermissionGranted: boolean;
   notificationListenerGranted: boolean;
   postNotificationsGranted: boolean;
+  locationPermissionGranted?: boolean;
   floatingServiceRunning: boolean;
+  assistantServiceActive?: boolean;
   entitlementValid: boolean;
 }

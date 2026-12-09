@@ -123,10 +123,12 @@ class RideAssistForegroundService : Service() {
         )
 
         val minFare = RideAssistConfigStore.getMinimumFare(this)
+        val op = RideAssistFareParser.comparisonSymbol(RideAssistConfigStore.getComparisonMethod(this))
+        val delaySec = RideAssistConfigStore.getNotificationDelaySeconds(this)
         val active = RideAssistConfigStore.isAssistantActive(this)
         val notification: Notification = NotificationCompat.Builder(this, RideAssistAlertNotifier.CHANNEL_FOREGROUND)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(if (active) "RideAssist Active • Min ₹$minFare" else "RideAssist Overlay Ready")
+            .setContentTitle(if (active) "RideAssist Active • $op ₹$minFare (${delaySec}s)" else "RideAssist Overlay Ready")
             .setContentText("Tap to open RideAssist companion dashboard.")
             .setOngoing(true)
             .setContentIntent(pi)
@@ -319,16 +321,26 @@ class RideAssistForegroundService : Service() {
     private fun updateUiState() {
         val active = RideAssistConfigStore.isAssistantActive(this)
         val minFare = RideAssistConfigStore.getMinimumFare(this)
+        val op = RideAssistFareParser.comparisonSymbol(RideAssistConfigStore.getComparisonMethod(this))
+        val delaySec = RideAssistConfigStore.getNotificationDelaySeconds(this)
+        val routeOn = RideAssistConfigStore.isLocationFilterEnabled(this)
+        val fromLoc = RideAssistConfigStore.getFromLocation(this)
+        val toLoc = RideAssistConfigStore.getToLocation(this)
 
         bubbleView?.apply {
-            text = if (active) "₹$minFare" else "OFF"
+            text = if (active) "$op₹$minFare" else "OFF"
             (background as? GradientDrawable)?.setColor(
                 Color.parseColor(if (active) "#10B981" else "#64748B")
             )
         }
         statusText?.text = if (active) "ASSISTANT ACTIVE" else "ASSISTANT OFF"
         statusText?.setTextColor(Color.parseColor(if (active) "#10B981" else "#94A3B8"))
-        minFareText?.text = "Min Fare: ₹$minFare"
+        val routeSummary = if (routeOn && (!fromLoc.isNullOrBlank() || !toLoc.isNullOrBlank())) {
+            "\nRoute: ${fromLoc ?: "Any"} → ${toLoc ?: "Any"}"
+        } else {
+            ""
+        }
+        minFareText?.text = "Fare: $op ₹$minFare • ${delaySec}s delay$routeSummary"
         alertText?.text = lastAlertSummary
         toggleBtn?.text = if (active) "Turn OFF" else "Turn ON"
         panelView?.visibility = if (panelExpanded) View.VISIBLE else View.GONE

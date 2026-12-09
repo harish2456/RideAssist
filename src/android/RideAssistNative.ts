@@ -12,8 +12,16 @@ interface RideAssistNativeModuleSpec {
   requestOverlayPermission(): Promise<boolean>;
   openNotificationListenerSettings(): Promise<boolean>;
   requestPostNotificationsPermission(): Promise<boolean>;
+  requestLocationPermission(): Promise<boolean>;
+  getCurrentLocationName(): Promise<string>;
   syncAssistantConfig(config: {
     minimumFareInr: number;
+    fareComparisonMethod: 'gte' | 'gt' | 'eq';
+    notificationDelaySeconds: number;
+    locationFilterEnabled: boolean;
+    fromLocation: string | null;
+    toLocation: string | null;
+    filterConfigured: boolean;
     assistantActive: boolean;
     floatingOverlayEnabled: boolean;
     enabledPackages: string[];
@@ -115,8 +123,26 @@ export const RideAssistNative = {
     return nativeModule.requestPostNotificationsPermission();
   },
 
+  async requestLocationPermission(): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.requestLocationPermission();
+  },
+
+  async getCurrentLocationName(): Promise<string> {
+    if (!nativeModule) {
+      throw new Error('Current location lookup requires an Android device.');
+    }
+    return nativeModule.getCurrentLocationName();
+  },
+
   async syncAssistantConfig(config: {
     minimumFareInr: number;
+    fareComparisonMethod: 'gte' | 'gt' | 'eq';
+    notificationDelaySeconds: number;
+    locationFilterEnabled: boolean;
+    fromLocation: string | null;
+    toLocation: string | null;
+    filterConfigured: boolean;
     assistantActive: boolean;
     floatingOverlayEnabled: boolean;
     enabledPackages: string[];

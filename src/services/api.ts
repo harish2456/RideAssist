@@ -6,15 +6,19 @@ import {
   AuthUser,
   DriverAnalytics,
   DriverProfile,
+  DriverVehicle,
   PaymentHistoryItem,
   RazorpayOrderData,
   RideActivityItem,
   RideOpportunityEvent,
   RidePreferences,
+  SubscriptionHistoryItem,
   SubscriptionPlan,
   SupportTicket,
   SupportedPlatform,
   UserSubscription,
+  VehicleStatus,
+  VehicleType,
 } from '../types';
 
 export class ApiError extends Error {
@@ -323,6 +327,49 @@ export const rideAssistApi = {
 
   getCurrentSubscription() {
     return request<UserSubscription>('/subscriptions/current');
+  },
+
+  getSubscriptionHistory() {
+    return request<SubscriptionHistoryItem[]>('/subscriptions/history');
+  },
+
+  listVehicles() {
+    return request<DriverVehicle[]>('/vehicles');
+  },
+
+  createVehicle(payload: {
+    registrationNumber: string;
+    vehicleType: VehicleType;
+    vehicleModel: string;
+    status?: VehicleStatus;
+    isPrimary?: boolean;
+  }) {
+    return request<DriverVehicle>('/vehicles', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  updateVehicle(
+    vehicleId: string,
+    payload: {
+      registrationNumber?: string;
+      vehicleType?: VehicleType;
+      vehicleModel?: string;
+      status?: VehicleStatus;
+      isPrimary?: boolean;
+    }
+  ) {
+    return request<DriverVehicle>(`/vehicles/${vehicleId}`, {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  deleteVehicle(vehicleId: string) {
+    return request<{ deleted: boolean; id: string }>(`/vehicles/${vehicleId}`, {
+      method: 'DELETE',
+    });
   },
 
   cancelSubscription(reason?: string) {

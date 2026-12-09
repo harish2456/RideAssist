@@ -10,7 +10,7 @@ export type RootStackParamList = {
   DriverProfileSetup: { isEditing?: boolean } | undefined;
   MainTabs: undefined;
   RideAssistant: undefined;
-  FareFilter: undefined;
+  FareFilter: { activationFlow?: boolean } | undefined;
   FloatingAssistant: undefined;
   PlatformManagement: undefined;
   RideActivity: undefined;
@@ -37,8 +37,6 @@ export type RootStackParamList = {
 
 export type MainTabParamList = {
   HomeTab: undefined;
-  PlatformsTab: undefined;
-  ActivityTab: undefined;
-  PlansTab: undefined;
+  SubscriptionTab: undefined;
   ProfileTab: undefined;
 };

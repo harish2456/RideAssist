@@ -12,14 +12,17 @@ import {
   Card,
   ErrorState,
   InfoBanner,
-  LoadingSkeleton,
   PrimaryButton,
-  SectionHeader,
-  StatTile,
+  RideAssistLogo,
 } from '../../components/UIKit';
 import { AssistantPowerButton } from '../../components/AssistantPowerButton';
 import { AppIcon } from '../../components/AppIcon';
-import { formatCountdown, formatInr } from '../../utils/fareFilter';
+import {
+  formatComparisonSymbol,
+  formatCountdown,
+  formatInr,
+  formatShortDate,
+} from '../../utils/fareFilter';
 import { radius, spacing, typography } from '../../theme/theme';
 import { RideAssistNative } from '../../android/RideAssistNative';
 
@@ -32,7 +35,6 @@ export const HomeDashboardScreen: React.FC = () => {
   const subscription = useAppStore((s) => s.subscription);
   const preferences = useAppStore((s) => s.preferences);
   const platforms = useAppStore((s) => s.platforms);
-  const analytics = useAppStore((s) => s.analytics);
   const latestEligibleOpportunity = useAppStore((s) => s.latestEligibleOpportunity);
   const androidPermissions = useAppStore((s) => s.androidPermissions);
   const loadingData = useAppStore((s) => s.loadingData);
@@ -41,25 +43,35 @@ export const HomeDashboardScreen: React.FC = () => {
   const toggleAssistant = useAppStore((s) => s.toggleAssistant);
 
   const liveSeconds = useCountdown(subscription?.remainingSeconds ?? 0);
-  const [toggling, setToggling] = useState(false);
-  const [toggleError, setToggleError] = useState<string | null>(null);
+  const [stopping, setStopping] = useState(false);
+  const [statusError, setStatusError] = useState<string | null>(null);
 
-  const enabledPlatforms = platforms.filter((p) => p.isEnabled);
+  // Reflect actual Android native service state when running on Android hardware/emulator
+  const isAssistantActive = RideAssistNative.isAvailable()
+    ? Boolean(androidPermissions.assistantServiceActive)
+    : preferences.assistantActive;
 
-  const handleToggle = async () => {
-    setToggling(true);
-    setToggleError(null);
-    const res = await toggleAssistant(!preferences.assistantActive);
-    setToggling(false);
+  const enabledPlatformsCount = platforms.filter((p) => p.isEnabled).length;
+  const opSymbol = formatComparisonSymbol(preferences.fareComparisonMethod);
+
+  const handleAssistantButtonPress = async () => {
+    setStatusError(null);
+    if (!isAssistantActive) {
+      // Requirement: When OFF, first open Ride Fare Filter configuration screen before activating
+      navigation.navigate('FareFilter', { activationFlow: true });
+      return;
+    }
+
+    // When ON, safely stop monitoring service and hide floating overlay
+    setStopping(true);
+    const res = await toggleAssistant(false);
+    setStopping(false);
     if (!res.ok) {
-      setToggleError(res.error ?? 'Could not change assistant status.');
-      if (res.code === 'SUBSCRIPTION_REQUIRED') {
-        navigation.navigate('SubscriptionPlans');
-      }
+      setStatusError(res.error ?? 'Could not stop the assistant service.');
     }
   };
 
-  const badge = (() => {
+  const subBadge = (() => {
     if (!subscription) return { label: 'CHECKING', tone: 'neutral' as const };
     if (subscription.status === 'trial' && subscription.hasAccess) {
       return { label: `FREE TRIAL • ${formatCountdown(liveSeconds)}`, tone: 'warning' as const };
@@ -68,6 +80,15 @@ export const HomeDashboardScreen: React.FC = () => {
       return { label: `${subscription.planName.toUpperCase()} • ACTIVE`, tone: 'success' as const };
     }
     return { label: subscription.status.toUpperCase(), tone: 'danger' as const };
+  })();
+
+  const routeSummaryText = (() => {
+    if (!preferences.locationFilterEnabled) {
+      return 'Location filter disabled — all pickup & drop routes allowed';
+    }
+    const from = preferences.fromLocation?.trim() || 'Any Pickup';
+    const to = preferences.toLocation?.trim() || 'Any Destination';
+    return `${from}  →  ${to}`;
   })();
 
   return (
@@ -79,274 +100,355 @@ export const HomeDashboardScreen: React.FC = () => {
           <RefreshControl refreshing={loadingData} onRefresh={refreshAll} tintColor={palette.primary} />
         }
       >
+        {/* 1. Header with RideAssist Logo & Driver Greeting */}
         <Card darkNavy style={{ gap: spacing.md }}>
-          <View style={styles.heroRow}>
-            <View style={{ flex: 1 }}>
-              <Text style={[typography.caption, { color: '#93C5FD' }]}>
-                Welcome back{user?.profile?.city ? ` • ${user.profile.city}` : ''}
-              </Text>
-              <Text style={[typography.h1, { color: '#FFFFFF', marginTop: 2 }]}>
-                {user?.profile?.fullName ?? 'RideAssist Driver'}
-              </Text>
+          <View style={styles.headerRow}>
+            <View style={styles.brandGroup}>
+              <RideAssistLogo size={42} />
+              <View style={{ flex: 1 }}>
+                <Text style={[typography.micro, { color: '#93C5FD', letterSpacing: 0.6 }]}>
+                  RIDEASSIST COMPANION
+                </Text>
+                <Text
+                  style={[typography.h2, { color: '#FFFFFF', marginTop: 1 }]}
+                  numberOfLines={1}
+                >
+                  Hello, {user?.profile?.fullName ?? 'RideAssist Driver'}
+                </Text>
+              </View>
             </View>
             <TouchableOpacity
               onPress={() => navigation.navigate('Settings')}
               style={styles.iconBtn}
-              accessibilityLabel="Settings"
+              accessibilityLabel="App Settings"
             >
               <AppIcon name="settings" size={20} color="#FFFFFF" />
             </TouchableOpacity>
           </View>
 
-          <View style={styles.subStrip}>
-            <Badge label={badge.label} tone={badge.tone} />
-            <TouchableOpacity onPress={() => navigation.navigate('SubscriptionPlans')}>
-              <Text style={[typography.caption, { color: '#93C5FD', fontWeight: '700' }]}>
-                Manage Plan →
-              </Text>
-            </TouchableOpacity>
+          <View style={styles.headerStatusRow}>
+            <Badge
+              label={isAssistantActive ? 'MONITORING ACTIVE' : 'MONITORING OFF'}
+              tone={isAssistantActive ? 'success' : 'neutral'}
+            />
+            <Text style={[typography.micro, { color: '#CBD5E1' }]}>
+              {enabledPlatformsCount} ride app{enabledPlatformsCount === 1 ? '' : 's'} enabled
+            </Text>
           </View>
-
-          {subscription && !subscription.hasAccess ? (
-            <View style={styles.expiredBox}>
-              <Text style={[typography.caption, { color: '#FECACA' }]}>
-                Your trial or subscription is inactive. Subscribe to ₹199/mo or ₹1,999/yr to unlock
-                live fare filtering and analytics.
-              </Text>
-              <PrimaryButton
-                label="View Subscription Plans"
-                variant="success"
-                onPress={() => navigation.navigate('SubscriptionPlans')}
-                style={{ paddingVertical: 10 }}
-              />
-            </View>
-          ) : null}
         </Card>
 
         {dataError ? <ErrorState message={dataError} onRetry={refreshAll} /> : null}
 
-        {loadingData && !user ? (
-          <LoadingSkeleton lines={3} />
-        ) : (
-          <>
-            <Card style={{ gap: spacing.sm }}>
-              <View style={styles.rowBetween}>
-                <View>
-                  <Text style={[typography.h3, { color: palette.textPrimary }]}>
-                    Ride Companion Control
-                  </Text>
-                  <Text style={[typography.caption, { color: palette.textMuted }]}>
-                    {preferences.assistantActive
-                      ? 'Monitoring permitted ride alerts'
-                      : 'Tap button below to activate'}
-                  </Text>
-                </View>
-                <Badge
-                  label={preferences.assistantActive ? 'ACTIVE' : 'OFF'}
-                  tone={preferences.assistantActive ? 'success' : 'neutral'}
-                />
-              </View>
+        {/* 2 & 3. Prominent Floating-Style ASSISTANT ACTIVE Button & Native Service Status */}
+        <Card style={{ gap: spacing.sm }}>
+          <View style={styles.rowBetween}>
+            <View style={{ flex: 1 }}>
+              <Text style={[typography.h3, { color: palette.textPrimary }]}>Smart Ride Assistant</Text>
+              <Text style={[typography.caption, { color: palette.textMuted }]}>
+                {isAssistantActive
+                  ? 'Filtering permitted notifications in real time'
+                  : 'Tap button to review fare & route filters and activate'}
+              </Text>
+            </View>
+            <Badge
+              label={isAssistantActive ? 'ON' : 'OFF'}
+              tone={isAssistantActive ? 'success' : 'neutral'}
+            />
+          </View>
 
-              <AssistantPowerButton
-                active={preferences.assistantActive}
-                loading={toggling}
-                onPress={handleToggle}
-                minimumFareInr={preferences.minimumFareInr}
+          <AssistantPowerButton
+            active={isAssistantActive}
+            loading={stopping}
+            onPress={handleAssistantButtonPress}
+            minimumFareInr={preferences.minimumFareInr}
+            comparisonMethod={preferences.fareComparisonMethod}
+            delaySeconds={preferences.notificationDelaySeconds}
+          />
+
+          {statusError ? (
+            <Text style={[typography.caption, { color: palette.danger, textAlign: 'center' }]}>
+              {statusError}
+            </Text>
+          ) : null}
+
+          <View style={[styles.nativeStrip, { borderTopColor: palette.divider }]}>
+            <View style={styles.nativePill}>
+              <View
+                style={[
+                  styles.dot,
+                  {
+                    backgroundColor: androidPermissions.notificationListenerGranted
+                      ? palette.accentGreen
+                      : palette.warning,
+                  },
+                ]}
               />
+              <Text style={[typography.micro, { color: palette.textSecondary }]}>
+                Notif Access: {androidPermissions.notificationListenerGranted ? 'Granted' : 'Needed'}
+              </Text>
+            </View>
 
-              {toggleError ? (
-                <Text style={[typography.caption, { color: palette.danger, textAlign: 'center' }]}>
-                  {toggleError}
-                </Text>
-              ) : null}
+            <View style={styles.nativePill}>
+              <View
+                style={[
+                  styles.dot,
+                  {
+                    backgroundColor: androidPermissions.floatingServiceRunning
+                      ? palette.accentGreen
+                      : palette.textMuted,
+                  },
+                ]}
+              />
+              <Text style={[typography.micro, { color: palette.textSecondary }]}>
+                Floating Overlay: {androidPermissions.floatingServiceRunning ? 'Visible' : 'Off'}
+              </Text>
+            </View>
+          </View>
+        </Card>
 
-              <View style={[styles.quickRow, { borderTopColor: palette.divider }]}>
-                <TouchableOpacity style={styles.quickBtn} onPress={() => navigation.navigate('FareFilter')}>
-                  <AppIcon name="filter" size={18} color={palette.primary} />
-                  <Text style={[typography.caption, { color: palette.textPrimary, marginTop: 4 }]}>
-                    Min ₹{preferences.minimumFareInr}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.quickBtn}
-                  onPress={() => navigation.navigate('FloatingAssistant')}
-                >
-                  <AppIcon
-                    name="layers"
-                    size={18}
-                    color={
-                      androidPermissions.floatingServiceRunning ? palette.accentGreen : palette.primary
-                    }
-                  />
-                  <Text style={[typography.caption, { color: palette.textPrimary, marginTop: 4 }]}>
-                    {androidPermissions.floatingServiceRunning ? 'Overlay ON' : 'Overlay'}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.quickBtn}
-                  onPress={() => navigation.navigate('RideAssistant')}
-                >
-                  <AppIcon name="bell" size={18} color={palette.primary} />
-                  <Text style={[typography.caption, { color: palette.textPrimary, marginTop: 4 }]}>
-                    Assistant Hub
-                  </Text>
-                </TouchableOpacity>
-              </View>
-            </Card>
-
-            {latestEligibleOpportunity ? (
-              <Card
-                style={{
-                  borderColor: palette.accentGreen,
-                  backgroundColor: palette.accentGreenSoft,
-                  gap: spacing.sm,
-                }}
-              >
-                <View style={styles.rowBetween}>
-                  <Badge label="ELIGIBLE RIDE ALERT" tone="success" />
-                  <Text style={[typography.h2, { color: palette.accentGreen }]}>
-                    {formatInr(latestEligibleOpportunity.detectedFareInr)}
-                  </Text>
-                </View>
-                <Text style={[typography.h3, { color: palette.textPrimary }]}>
-                  {latestEligibleOpportunity.platformName}
-                </Text>
-                <Text style={[typography.micro, { color: palette.textMuted }]}>
-                  Manual confirmation required inside {latestEligibleOpportunity.platformName}.
-                </Text>
-                {latestEligibleOpportunity.packageName ? (
-                  <PrimaryButton
-                    label={`Open ${latestEligibleOpportunity.platformName}`}
-                    variant="success"
-                    icon="external-link"
-                    onPress={() => RideAssistNative.openRideApp(latestEligibleOpportunity.packageName!)}
-                  />
-                ) : null}
-              </Card>
+        {/* Latest Eligible Alert Banner (if received) */}
+        {latestEligibleOpportunity ? (
+          <Card style={{ borderColor: palette.accentGreen, borderWidth: 1.5, gap: spacing.xs }}>
+            <View style={styles.rowBetween}>
+              <Badge label="ELIGIBLE RIDE DETECTED" tone="success" />
+              <Text style={[typography.h2, { color: palette.accentGreen }]}>
+                {formatInr(latestEligibleOpportunity.detectedFareInr)}
+              </Text>
+            </View>
+            <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>
+              {latestEligibleOpportunity.platformName}
+            </Text>
+            {latestEligibleOpportunity.pickupInfo ? (
+              <Text style={[typography.caption, { color: palette.textSecondary }]}>
+                {latestEligibleOpportunity.pickupInfo}
+              </Text>
             ) : null}
-
-            <View style={{ gap: spacing.sm }}>
-              <SectionHeader
-                title="Selected Ride Platforms"
-                actionLabel="Manage"
-                onAction={() => navigation.navigate('PlatformManagement')}
+            {latestEligibleOpportunity.packageName ? (
+              <PrimaryButton
+                label={`Open ${latestEligibleOpportunity.platformName}`}
+                variant="success"
+                icon="external-link"
+                onPress={() => void RideAssistNative.openRideApp(latestEligibleOpportunity.packageName!)}
+                style={{ marginTop: spacing.xs, paddingVertical: 10 }}
               />
-              <Card style={{ gap: spacing.sm }}>
-                <View style={styles.chipWrap}>
-                  {enabledPlatforms.length > 0 ? (
-                    enabledPlatforms.map((p) => (
-                      <View
-                        key={p.platformId}
-                        style={[
-                          styles.platPill,
-                          { backgroundColor: palette.background, borderColor: palette.border },
-                        ]}
-                      >
-                        <View
-                          style={[
-                            styles.dot,
-                            {
-                              backgroundColor: androidPermissions.notificationListenerGranted
-                                ? palette.accentGreen
-                                : palette.warning,
-                            },
-                          ]}
-                        />
-                        <Text style={[typography.caption, { color: palette.textPrimary }]}>
-                          {p.name}
-                        </Text>
-                      </View>
-                    ))
-                  ) : (
-                    <Text style={[typography.caption, { color: palette.textMuted }]}>
-                      No ride platforms enabled yet.
-                    </Text>
-                  )}
-                </View>
-                {!androidPermissions.notificationListenerGranted ? (
-                  <InfoBanner
-                    title="Notification Access Not Yet Granted"
-                    description="Enable Android Notification Access in Ride Assistant so RideAssist can inspect permitted ride alerts."
-                    tone="warning"
-                  />
-                ) : null}
-              </Card>
-            </View>
+            ) : null}
+          </Card>
+        ) : null}
 
-            <View style={{ gap: spacing.sm }}>
-              <SectionHeader
-                title="Today's Summary (IST)"
-                actionLabel="Full Analytics"
-                onAction={() => navigation.navigate('Analytics')}
-              />
-              <View style={styles.statsRow}>
-                <StatTile
-                  label="Filtered Opportunities"
-                  value={String(analytics?.daily.totalOpportunities ?? 0)}
-                  caption={`${analytics?.daily.eligibleCount ?? 0} eligible • ${analytics?.daily.filteredOutCount ?? 0} ignored`}
-                  accent={palette.primary}
-                />
-                <StatTile
-                  label="Confirmed Earnings"
-                  value={
-                    analytics?.daily.earningsDataAvailable
-                      ? formatInr(analytics.daily.verifiedEarningsInr)
-                      : 'N/A'
-                  }
-                  caption={
-                    analytics?.daily.earningsDataAvailable
-                      ? `${analytics.daily.completedConfirmedCount} confirmed`
-                      : 'No confirmed rides yet'
-                  }
-                  accent={palette.accentGreen}
-                />
+        {/* 4. Fare Filter Configuration Summary */}
+        <Card style={{ gap: spacing.sm }}>
+          <View style={styles.rowBetween}>
+            <View style={styles.cardTitleRow}>
+              <View style={[styles.iconBadge, { backgroundColor: palette.primaryLight }]}>
+                <AppIcon name="filter" size={18} color={palette.primary} />
               </View>
-              <View style={styles.statsRow}>
-                <StatTile
-                  label="7-Day Eligible"
-                  value={String(analytics?.weekly.eligibleCount ?? 0)}
-                  caption={`Avg ${formatInr(analytics?.weekly.avgEligibleFareInr ?? 0)}`}
-                />
-                <StatTile
-                  label="30-Day Eligible"
-                  value={String(analytics?.monthly.eligibleCount ?? 0)}
-                  caption={`${analytics?.monthly.totalOpportunities ?? 0} total alerts`}
-                />
+              <View>
+                <Text style={[typography.h3, { color: palette.textPrimary }]}>Fare Filter Summary</Text>
+                <Text style={[typography.micro, { color: palette.textMuted }]}>
+                  Threshold, comparison & alert timing
+                </Text>
               </View>
             </View>
-          </>
-        )}
+            <TouchableOpacity
+              onPress={() => navigation.navigate('FareFilter', { activationFlow: false })}
+              style={[styles.editChip, { borderColor: palette.border }]}
+            >
+              <Text style={[typography.micro, { color: palette.primary }]}>Edit</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={styles.metricsRow}>
+            <View style={[styles.metricBox, { backgroundColor: palette.background }]}>
+              <Text style={[typography.micro, { color: palette.textMuted }]}>FARE RULE</Text>
+              <Text style={[typography.h3, { color: palette.primary, marginTop: 2 }]}>
+                {opSymbol} {formatInr(preferences.minimumFareInr)}
+              </Text>
+            </View>
+            <View style={[styles.metricBox, { backgroundColor: palette.background }]}>
+              <Text style={[typography.micro, { color: palette.textMuted }]}>ALERT DELAY</Text>
+              <Text style={[typography.h3, { color: palette.textPrimary, marginTop: 2 }]}>
+                {preferences.notificationDelaySeconds} sec
+              </Text>
+            </View>
+          </View>
+        </Card>
+
+        {/* 5. Selected Location Summary */}
+        <Card style={{ gap: spacing.sm }}>
+          <View style={styles.rowBetween}>
+            <View style={styles.cardTitleRow}>
+              <View
+                style={[
+                  styles.iconBadge,
+                  {
+                    backgroundColor: preferences.locationFilterEnabled
+                      ? 'rgba(16, 185, 129, 0.14)'
+                      : palette.primaryLight,
+                  },
+                ]}
+              >
+                <AppIcon
+                  name="map-pin"
+                  size={18}
+                  color={preferences.locationFilterEnabled ? palette.accentGreen : palette.primary}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[typography.h3, { color: palette.textPrimary }]}>Ride Location Filter</Text>
+                <Text style={[typography.micro, { color: palette.textMuted }]}>
+                  {preferences.locationFilterEnabled ? 'Route filtering active' : 'Optional route filter'}
+                </Text>
+              </View>
+            </View>
+            <TouchableOpacity
+              onPress={() => navigation.navigate('FareFilter', { activationFlow: false })}
+              style={[styles.editChip, { borderColor: palette.border }]}
+            >
+              <Text style={[typography.micro, { color: palette.primary }]}>Configure</Text>
+            </TouchableOpacity>
+          </View>
+
+          <View style={[styles.routeBox, { backgroundColor: palette.background, borderColor: palette.border }]}>
+            <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>
+              {routeSummaryText}
+            </Text>
+          </View>
+        </Card>
+
+        {/* 6. Subscription Status Card */}
+        <Card style={{ gap: spacing.sm }}>
+          <View style={styles.rowBetween}>
+            <View style={styles.cardTitleRow}>
+              <View style={[styles.iconBadge, { backgroundColor: '#FEF3C7' }]}>
+                <AppIcon name="crown" size={18} color="#D97706" />
+              </View>
+              <View>
+                <Text style={[typography.h3, { color: palette.textPrimary }]}>Subscription Status</Text>
+                <Text style={[typography.micro, { color: palette.textMuted }]}>
+                  {subscription?.expiresAt
+                    ? `Valid until ${formatShortDate(subscription.expiresAt)}`
+                    : 'Monthly ₹199 • Yearly ₹1,999'}
+                </Text>
+              </View>
+            </View>
+            <Badge label={subBadge.label} tone={subBadge.tone} />
+          </View>
+
+          {subscription && !subscription.hasAccess ? (
+            <InfoBanner
+              title="Subscription Required"
+              description="Subscribe to Monthly (₹199) or Yearly (₹1,999) to activate live fare and route monitoring."
+              tone="warning"
+            />
+          ) : null}
+
+          <PrimaryButton
+            label={subscription?.hasAccess ? 'View Plans & Renewal' : 'Upgrade Subscription'}
+            variant={subscription?.hasAccess ? 'outline' : 'success'}
+            icon="crown"
+            onPress={() => navigation.navigate('SubscriptionPlans')}
+            style={{ paddingVertical: 11 }}
+          />
+        </Card>
+
+        {/* Quick Tools Row (Preserving full access to Platforms, Floating Overlay, Activity & Analytics) */}
+        <View style={styles.toolsRow}>
+          <TouchableOpacity
+            onPress={() => navigation.navigate('PlatformManagement')}
+            style={[styles.toolBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+          >
+            <AppIcon name="layers" size={18} color={palette.primary} />
+            <Text style={[typography.micro, { color: palette.textPrimary, marginTop: 4 }]}>Platforms</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => navigation.navigate('FloatingAssistant')}
+            style={[styles.toolBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+          >
+            <AppIcon name="smartphone" size={18} color={palette.primary} />
+            <Text style={[typography.micro, { color: palette.textPrimary, marginTop: 4 }]}>Overlay</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => navigation.navigate('RideActivity')}
+            style={[styles.toolBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+          >
+            <AppIcon name="activity" size={18} color={palette.primary} />
+            <Text style={[typography.micro, { color: palette.textPrimary, marginTop: 4 }]}>Activity</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            onPress={() => navigation.navigate('Analytics')}
+            style={[styles.toolBtn, { backgroundColor: palette.surface, borderColor: palette.border }]}
+          >
+            <AppIcon name="chart" size={18} color={palette.primary} />
+            <Text style={[typography.micro, { color: palette.textPrimary, marginTop: 4 }]}>Analytics</Text>
+          </TouchableOpacity>
+        </View>
       </ScrollView>
     </SafeAreaView>
   );
 };
 
 const styles = StyleSheet.create({
-  container: { padding: spacing.lg, paddingBottom: spacing.xxxl + 16, gap: spacing.lg },
-  heroRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.md },
+  container: { padding: spacing.lg, paddingBottom: spacing.xxxl, gap: spacing.md },
+  headerRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  brandGroup: { flexDirection: 'row', alignItems: 'center', gap: spacing.md, flex: 1 },
+  headerStatusRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingTop: spacing.xs,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.12)',
+  },
   iconBtn: {
-    width: 42,
-    height: 42,
-    borderRadius: 12,
+    width: 40,
+    height: 40,
+    borderRadius: radius.md,
     backgroundColor: 'rgba(255,255,255,0.12)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  subStrip: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: spacing.sm },
-  expiredBox: { padding: spacing.md, borderRadius: radius.md, backgroundColor: 'rgba(239, 68, 68, 0.16)', gap: spacing.sm },
-  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  quickRow: { flexDirection: 'row', borderTopWidth: 1, paddingTop: spacing.md, marginTop: spacing.xs },
-  quickBtn: { flex: 1, alignItems: 'center', paddingVertical: 4 },
-  chipWrap: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  platPill: {
-    flexDirection: 'row',
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
+  cardTitleRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm, flex: 1 },
+  iconBadge: {
+    width: 38,
+    height: 38,
+    borderRadius: radius.md,
     alignItems: 'center',
-    gap: 6,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: radius.pill,
-    borderWidth: 1,
+    justifyContent: 'center',
   },
+  editChip: {
+    borderWidth: 1,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 5,
+  },
+  nativeStrip: {
+    flexDirection: 'row',
+    justifyContent: 'space-between',
+    borderTopWidth: 1,
+    paddingTop: spacing.sm,
+    gap: spacing.sm,
+  },
+  nativePill: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   dot: { width: 8, height: 8, borderRadius: 4 },
-  statsRow: { flexDirection: 'row', gap: spacing.md },
+  metricsRow: { flexDirection: 'row', gap: spacing.sm },
+  metricBox: { flex: 1, borderRadius: radius.md, padding: spacing.md },
+  routeBox: {
+    borderRadius: radius.md,
+    borderWidth: 1,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 11,
+  },
+  toolsRow: { flexDirection: 'row', gap: spacing.sm },
+  toolBtn: {
+    flex: 1,
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingVertical: 12,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
 });

@@ -8,7 +8,7 @@ import org.junit.Test
 
 class RideAssistNativeTests {
     @Test
-    fun fareParserEnforcesThresholdsAndRejectsTraps() {
+    fun fareParserEnforcesAllThreeComparisonMethodsAndRejectsTraps() {
         assertEquals(350.0, RideAssistFareParser.extractFareInr("Uber", "Est. fare ₹350 • 8 km"))
         assertEquals(325.5, RideAssistFareParser.extractFareInr("Rapido", "Sector 45 • Rs. 325.50"))
         assertEquals(450.0, RideAssistFareParser.extractFareInr("Uber", "Surge +₹50 • Total ₹450"))
@@ -18,9 +18,66 @@ class RideAssistNativeTests {
         assertNull(RideAssistFareParser.extractFareInr("Promo", "Earn ₹500 bonus today"))
         assertNull(RideAssistFareParser.extractFareInr("Summary", "Today's earnings ₹1,200"))
 
-        assertFalse(RideAssistFareParser.isEligible(299.99, 300))
-        assertTrue(RideAssistFareParser.isEligible(300.0, 300))
-        assertTrue(RideAssistFareParser.isEligible(450.0, 300))
+        // Greater than or equal to (gte)
+        assertFalse(RideAssistFareParser.isEligible(299.99, 300, "gte"))
+        assertTrue(RideAssistFareParser.isEligible(300.0, 300, "gte"))
+        assertTrue(RideAssistFareParser.isEligible(450.0, 300, "gte"))
+
+        // Greater than (gt)
+        assertFalse(RideAssistFareParser.isEligible(300.0, 300, "gt"))
+        assertTrue(RideAssistFareParser.isEligible(300.5, 300, "gt"))
+
+        // Equal to (eq)
+        assertFalse(RideAssistFareParser.isEligible(299.0, 300, "eq"))
+        assertTrue(RideAssistFareParser.isEligible(300.0, 300, "eq"))
+        assertFalse(RideAssistFareParser.isEligible(301.0, 300, "eq"))
+    }
+
+    @Test
+    fun routeMatcherHandlesDisabledMatchedMismatchAndUnavailableInfoHonestly() {
+        val disabled = RideAssistFareParser.evaluateRouteMatch(
+            locationFilterEnabled = false,
+            fromLocation = "Bengaluru Majestic",
+            toLocation = "Electronic City",
+            pickupInfo = null,
+            dropInfo = null,
+            rawText = null
+        )
+        assertEquals(RouteMatchStatus.NOT_APPLICABLE, disabled.status)
+        assertTrue(disabled.passes)
+
+        val matched = RideAssistFareParser.evaluateRouteMatch(
+            locationFilterEnabled = true,
+            fromLocation = "Bengaluru Majestic",
+            toLocation = "Electronic City",
+            pickupInfo = "Bengaluru Majestic Bus Stand",
+            dropInfo = "Electronic City Phase 1",
+            rawText = "Bengaluru Majestic to Electronic City"
+        )
+        assertEquals(RouteMatchStatus.MATCHED, matched.status)
+        assertTrue(matched.passes)
+
+        val mismatch = RideAssistFareParser.evaluateRouteMatch(
+            locationFilterEnabled = true,
+            fromLocation = "Bengaluru Majestic",
+            toLocation = "Electronic City",
+            pickupInfo = "Indiranagar",
+            dropInfo = "Whitefield",
+            rawText = "Indiranagar to Whitefield"
+        )
+        assertEquals(RouteMatchStatus.MISMATCH, mismatch.status)
+        assertFalse(mismatch.passes)
+
+        val unavailable = RideAssistFareParser.evaluateRouteMatch(
+            locationFilterEnabled = true,
+            fromLocation = "Bengaluru Majestic",
+            toLocation = "Electronic City",
+            pickupInfo = null,
+            dropInfo = null,
+            rawText = "New ride ₹420 • 6 km"
+        )
+        assertEquals(RouteMatchStatus.ROUTE_INFO_UNAVAILABLE, unavailable.status)
+        assertFalse(unavailable.passes)
     }
 
     @Test

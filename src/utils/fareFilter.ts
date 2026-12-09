@@ -1,4 +1,10 @@
-export function isFareEligible(detectedFareInr: number | null | undefined, minimumFareInr: number): boolean {
+import { FareComparisonMethod, RouteMatchStatus } from '../types';
+
+export function isFareEligible(
+  detectedFareInr: number | null | undefined,
+  minimumFareInr: number,
+  comparisonMethod: FareComparisonMethod = 'gte'
+): boolean {
   if (
     detectedFareInr === null ||
     detectedFareInr === undefined ||
@@ -9,7 +15,86 @@ export function isFareEligible(detectedFareInr: number | null | undefined, minim
   ) {
     return false;
   }
-  return Math.round(detectedFareInr * 100) / 100 >= minimumFareInr;
+  const normalized = Math.round(detectedFareInr * 100) / 100;
+  if (comparisonMethod === 'gt') {
+    return normalized > minimumFareInr;
+  }
+  if (comparisonMethod === 'eq') {
+    return Math.abs(normalized - minimumFareInr) < 0.005;
+  }
+  return normalized >= minimumFareInr;
+}
+
+export function formatComparisonSymbol(method: FareComparisonMethod): string {
+  if (method === 'gt') return '>';
+  if (method === 'eq') return '=';
+  return '≥';
+}
+
+export function formatComparisonExample(method: FareComparisonMethod, minFare: number): string {
+  const formatted = formatInr(minFare);
+  if (method === 'gt') {
+    return `Only fares strictly above ${formatted} (e.g., ${formatInr(minFare + 1)} or more) qualify.`;
+  }
+  if (method === 'eq') {
+    return `Only fares equal to exactly ${formatted} qualify.`;
+  }
+  return `Only fares of ${formatted} or above qualify.`;
+}
+
+function normalizeLocationTokens(value: string): string[] {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((t) => t.length >= 3);
+}
+
+function textMatchesLocation(haystack: string, target: string): boolean {
+  const h = haystack.toLowerCase().trim();
+  const t = target.toLowerCase().trim();
+  if (!h || !t) return false;
+  if (h.includes(t)) return true;
+  const tokens = normalizeLocationTokens(t);
+  return tokens.length > 0 && tokens.every((tok) => h.includes(tok));
+}
+
+export function evaluateRouteMatch(params: {
+  locationFilterEnabled: boolean;
+  fromLocation?: string | null;
+  toLocation?: string | null;
+  pickupInfo?: string | null;
+  dropInfo?: string | null;
+  rawText?: string | null;
+}): { status: RouteMatchStatus; passes: boolean } {
+  if (!params.locationFilterEnabled) {
+    return { status: 'not_applicable', passes: true };
+  }
+  const wantFrom = (params.fromLocation ?? '').trim();
+  const wantTo = (params.toLocation ?? '').trim();
+  if (!wantFrom && !wantTo) {
+    return { status: 'not_applicable', passes: true };
+  }
+
+  const pickup = (params.pickupInfo ?? '').trim();
+  const drop = (params.dropInfo ?? '').trim();
+  const raw = (params.rawText ?? '').trim();
+
+  if (wantFrom && !pickup && !raw) {
+    return { status: 'route_info_unavailable', passes: false };
+  }
+  if (wantTo && !drop && !raw) {
+    return { status: 'route_info_unavailable', passes: false };
+  }
+  if (wantFrom && wantTo && !drop && !/\bto\b|→|->/i.test(raw)) {
+    return { status: 'route_info_unavailable', passes: false };
+  }
+
+  const fromOk = !wantFrom || textMatchesLocation(pickup || raw, wantFrom);
+  const toOk = !wantTo || textMatchesLocation(drop || raw, wantTo);
+  return fromOk && toOk
+    ? { status: 'matched', passes: true }
+    : { status: 'mismatch', passes: false };
 }
 
 export function formatInr(amount: number | null | undefined): string {

@@ -3,7 +3,9 @@ import { AppError } from '../utils/errors';
 import {
   computeNotificationDedupeKey,
   evaluateFareThreshold,
+  evaluateRouteMatch,
   extractFareFromNotificationText,
+  FareComparisonMethod,
   identifyPlatform,
   validateNotificationTimestamp,
 } from '../utils/fareFilter';
@@ -26,6 +28,12 @@ export async function getRidePreferences(userId: string) {
 
   const res = await query<{
     minimum_fare_inr: number;
+    fare_comparison_method: FareComparisonMethod;
+    notification_delay_seconds: number;
+    location_filter_enabled: boolean;
+    from_location: string | null;
+    to_location: string | null;
+    filter_configured: boolean;
     assistant_active: boolean;
     floating_overlay_enabled: boolean;
     sound_alerts_enabled: boolean;
@@ -36,7 +44,9 @@ export async function getRidePreferences(userId: string) {
     theme_mode: 'light' | 'dark' | 'system';
     updated_at: Date;
   }>(
-    `SELECT minimum_fare_inr, assistant_active, floating_overlay_enabled,
+    `SELECT minimum_fare_inr, fare_comparison_method, notification_delay_seconds,
+            location_filter_enabled, from_location, to_location, filter_configured,
+            assistant_active, floating_overlay_enabled,
             sound_alerts_enabled, vibration_alerts_enabled,
             quiet_hours_enabled, quiet_hours_start, quiet_hours_end, theme_mode, updated_at
      FROM ride_preferences WHERE user_id = $1 LIMIT 1`,
@@ -46,6 +56,12 @@ export async function getRidePreferences(userId: string) {
   const row = res.rows[0];
   return {
     minimumFareInr: Number(row.minimum_fare_inr),
+    fareComparisonMethod: (row.fare_comparison_method ?? 'gte') as FareComparisonMethod,
+    notificationDelaySeconds: Number(row.notification_delay_seconds ?? 1),
+    locationFilterEnabled: Boolean(row.location_filter_enabled),
+    fromLocation: row.from_location ?? null,
+    toLocation: row.to_location ?? null,
+    filterConfigured: Boolean(row.filter_configured),
     assistantActive: Boolean(row.assistant_active),
     floatingOverlayEnabled: Boolean(row.floating_overlay_enabled),
     soundAlertsEnabled: Boolean(row.sound_alerts_enabled),
@@ -62,6 +78,12 @@ export async function updateRidePreferences(
   userId: string,
   updates: {
     minimumFareInr?: number;
+    fareComparisonMethod?: FareComparisonMethod;
+    notificationDelaySeconds?: number;
+    locationFilterEnabled?: boolean;
+    fromLocation?: string | null;
+    toLocation?: string | null;
+    filterConfigured?: boolean;
     assistantActive?: boolean;
     floatingOverlayEnabled?: boolean;
     soundAlertsEnabled?: boolean;
@@ -75,6 +97,12 @@ export async function updateRidePreferences(
   const current = await getRidePreferences(userId);
   const next = {
     minimumFareInr: updates.minimumFareInr ?? current.minimumFareInr,
+    fareComparisonMethod: updates.fareComparisonMethod ?? current.fareComparisonMethod,
+    notificationDelaySeconds: updates.notificationDelaySeconds ?? current.notificationDelaySeconds,
+    locationFilterEnabled: updates.locationFilterEnabled ?? current.locationFilterEnabled,
+    fromLocation: updates.fromLocation !== undefined ? updates.fromLocation : current.fromLocation,
+    toLocation: updates.toLocation !== undefined ? updates.toLocation : current.toLocation,
+    filterConfigured: updates.filterConfigured ?? current.filterConfigured,
     assistantActive: updates.assistantActive ?? current.assistantActive,
     floatingOverlayEnabled: updates.floatingOverlayEnabled ?? current.floatingOverlayEnabled,
     soundAlertsEnabled: updates.soundAlertsEnabled ?? current.soundAlertsEnabled,
@@ -88,18 +116,30 @@ export async function updateRidePreferences(
   await query(
     `UPDATE ride_preferences
      SET minimum_fare_inr = $1,
-         assistant_active = $2,
-         floating_overlay_enabled = $3,
-         sound_alerts_enabled = $4,
-         vibration_alerts_enabled = $5,
-         quiet_hours_enabled = $6,
-         quiet_hours_start = $7,
-         quiet_hours_end = $8,
-         theme_mode = $9,
+         fare_comparison_method = $2,
+         notification_delay_seconds = $3,
+         location_filter_enabled = $4,
+         from_location = $5,
+         to_location = $6,
+         filter_configured = $7,
+         assistant_active = $8,
+         floating_overlay_enabled = $9,
+         sound_alerts_enabled = $10,
+         vibration_alerts_enabled = $11,
+         quiet_hours_enabled = $12,
+         quiet_hours_start = $13,
+         quiet_hours_end = $14,
+         theme_mode = $15,
          updated_at = NOW()
-     WHERE user_id = $10`,
+     WHERE user_id = $16`,
     [
       next.minimumFareInr,
+      next.fareComparisonMethod,
+      next.notificationDelaySeconds,
+      next.locationFilterEnabled,
+      next.fromLocation,
+      next.toLocation,
+      next.filterConfigured,
       next.assistantActive,
       next.floatingOverlayEnabled,
       next.soundAlertsEnabled,
@@ -267,7 +307,7 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
   }
 
   const prefs = await getRidePreferences(userId);
-  const evalResult = evaluateFareThreshold(fareInr, prefs.minimumFareInr);
+  const evalResult = evaluateFareThreshold(fareInr, prefs.minimumFareInr, prefs.fareComparisonMethod);
   if (!evalResult.valid || evalResult.detectedFareInr === null) {
     return {
       accepted: false,
@@ -278,8 +318,21 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
       notificationFormatVerified: false,
       isEligible: false,
       shouldAlertDriver: false,
+      appliedComparisonMethod: prefs.fareComparisonMethod,
+      routeMatchStatus: 'not_applicable' as const,
+      notificationDelaySeconds: prefs.notificationDelaySeconds,
     };
   }
+
+  const routeEval = evaluateRouteMatch({
+    locationFilterEnabled: prefs.locationFilterEnabled,
+    fromLocation: prefs.fromLocation,
+    toLocation: prefs.toLocation,
+    pickupInfo: input.pickupInfo,
+    dropInfo: input.dropInfo,
+    rawText: `${input.rawTitle ?? ''} ${input.rawBody ?? ''}`.trim(),
+  });
+  const finalEligible = evalResult.isEligible && routeEval.passes;
 
   const dedupeKey =
     input.dedupeKey ??
@@ -325,16 +378,16 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
     }
 
     const istDateStr = toIstDateString(tsCheck.timestamp);
-    const activityStatus: RideActivityStatus = evalResult.isEligible
+    const activityStatus: RideActivityStatus = finalEligible
       ? 'eligible_alerted'
       : 'filtered_below_min';
 
     const notifRes = await client.query<{ id: string; received_at: Date }>(
       `INSERT INTO ride_notifications
         (user_id, platform_id, platform_name, source_type, dedupe_key, detected_fare_inr,
-         applied_min_fare_inr, is_eligible, pickup_info, drop_info, estimated_distance_km,
-         estimated_duration_min, raw_title, notification_timestamp)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+         applied_min_fare_inr, applied_comparison_method, route_match_status, is_eligible,
+         pickup_info, drop_info, estimated_distance_km, estimated_duration_min, raw_title, notification_timestamp)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
        RETURNING id, received_at`,
       [
         userId,
@@ -344,7 +397,9 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
         dedupeKey,
         evalResult.detectedFareInr,
         prefs.minimumFareInr,
-        evalResult.isEligible,
+        prefs.fareComparisonMethod,
+        routeEval.status,
+        finalEligible,
         input.pickupInfo ?? null,
         input.dropInfo ?? null,
         input.estimatedDistanceKm ?? null,
@@ -386,14 +441,14 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
       );
     }
 
-    if (evalResult.isEligible) {
+    if (finalEligible) {
       await client.query(
         `INSERT INTO notification_logs (user_id, channel, title, body, delivery_status, metadata)
          VALUES ($1, 'local_eligible_alert', $2, $3, 'delivered', $4::jsonb)`,
         [
           userId,
           `Eligible Ride: ₹${evalResult.detectedFareInr} on ${resolvedPlatformName}`,
-          `Meets your ₹${prefs.minimumFareInr} minimum fare. Review and accept manually in ${resolvedPlatformName}.`,
+          `Meets your ₹${prefs.minimumFareInr} fare filter. Review and accept manually in ${resolvedPlatformName}.`,
           JSON.stringify({ activityId: actRes.rows[0].id, fareInr: evalResult.detectedFareInr }),
         ]
       );
@@ -409,8 +464,11 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
       notificationFormatVerified: false,
       detectedFareInr: evalResult.detectedFareInr,
       appliedMinimumFareInr: prefs.minimumFareInr,
-      isEligible: evalResult.isEligible,
-      shouldAlertDriver: evalResult.isEligible,
+      appliedComparisonMethod: prefs.fareComparisonMethod,
+      routeMatchStatus: routeEval.status,
+      notificationDelaySeconds: prefs.notificationDelaySeconds,
+      isEligible: finalEligible,
+      shouldAlertDriver: finalEligible,
       status: activityStatus,
       activityDateIst: istDateStr,
       receivedAt: new Date(notifRes.rows[0].received_at).toISOString(),

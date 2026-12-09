@@ -19,6 +19,19 @@ export async function getCurrentSubscription(req: Request, res: Response, next: 
   }
 }
 
+export async function getSubscriptionHistory(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const data = await subscriptionService.getDriverSubscriptionHistory(req.user!.id);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function cancelSubscription(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const body = (req.body ?? {}) as { reason?: string };

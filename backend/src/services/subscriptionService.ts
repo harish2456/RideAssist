@@ -395,3 +395,83 @@ export async function cancelUserSubscription(userId: string, reason?: string) {
 
   return getAuthoritativeSubscription(userId);
 }
+
+export async function getDriverSubscriptionHistory(userId: string) {
+  const subsRes = await query<{
+    id: string;
+    plan_code: string;
+    plan_name: string;
+    billing_cycle: 'trial' | 'monthly' | 'yearly';
+    price_inr: number;
+    status: string;
+    starts_at: Date;
+    expires_at: Date;
+    cancelled_at: Date | null;
+    revoked_reason: string | null;
+    created_at: Date;
+  }>(
+    `SELECT us.id, us.plan_code, sp.name AS plan_name, sp.billing_cycle, sp.price_inr,
+            us.status, us.starts_at, us.expires_at, us.cancelled_at, us.revoked_reason, us.created_at
+     FROM user_subscriptions us
+     JOIN subscription_plans sp ON sp.id = us.plan_id
+     WHERE us.user_id = $1
+     ORDER BY us.created_at DESC
+     LIMIT 50`,
+    [userId]
+  );
+
+  const txRes = await query<{
+    subscription_id: string | null;
+    amount_paise: number;
+    status: string;
+    refund_status: string;
+    razorpay_payment_id: string | null;
+  }>(
+    `SELECT subscription_id, amount_paise, status, refund_status, razorpay_payment_id
+     FROM payment_transactions
+     WHERE user_id = $1 AND subscription_id IS NOT NULL
+     ORDER BY created_at DESC`,
+    [userId]
+  );
+
+  const txBySub = new Map<
+    string,
+    { amountPaidInr: number; paymentStatus: string; refundStatus: string; paymentId: string | null }
+  >();
+  for (const t of txRes.rows) {
+    if (t.subscription_id && !txBySub.has(t.subscription_id)) {
+      txBySub.set(t.subscription_id, {
+        amountPaidInr: Number(t.amount_paise) / 100,
+        paymentStatus: t.status,
+        refundStatus: t.refund_status,
+        paymentId: t.razorpay_payment_id,
+      });
+    }
+  }
+
+  const nowMs = Date.now();
+  return subsRes.rows.map((s) => {
+    const expired = new Date(s.expires_at).getTime() <= nowMs;
+    const effectiveStatus =
+      (s.status === 'trial' || s.status === 'active') && expired ? 'expired' : s.status;
+    const linkedTx = txBySub.get(s.id);
+    const isTrial = s.plan_code === 'free_trial_24h';
+
+    return {
+      id: s.id,
+      planCode: s.plan_code,
+      planName: s.plan_name,
+      billingCycle: s.billing_cycle,
+      startsAt: new Date(s.starts_at).toISOString(),
+      expiresAt: new Date(s.expires_at).toISOString(),
+      amountPaidInr: isTrial ? 0 : (linkedTx?.amountPaidInr ?? Number(s.price_inr)),
+      paymentStatus: isTrial ? 'free_trial' : (linkedTx?.paymentStatus ?? 'unpaid'),
+      refundStatus: linkedTx?.refundStatus ?? 'none',
+      paymentId: linkedTx?.paymentId ?? null,
+      subscriptionStatus: effectiveStatus,
+      cancelledAt: s.cancelled_at ? new Date(s.cancelled_at).toISOString() : null,
+      revokedReason: s.revoked_reason,
+      createdAt: new Date(s.created_at).toISOString(),
+    };
+  });
+}

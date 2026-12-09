@@ -25,6 +25,12 @@ data class PendingPaymentResult(
 object RideAssistConfigStore {
     private const val PREFS = "rideassist_companion_config"
     private const val KEY_MIN_FARE = "minimum_fare_inr"
+    private const val KEY_COMPARISON_METHOD = "fare_comparison_method"
+    private const val KEY_NOTIFICATION_DELAY = "notification_delay_seconds"
+    private const val KEY_LOCATION_FILTER_ENABLED = "location_filter_enabled"
+    private const val KEY_FROM_LOCATION = "from_location"
+    private const val KEY_TO_LOCATION = "to_location"
+    private const val KEY_FILTER_CONFIGURED = "filter_configured"
     private const val KEY_ASSISTANT_ACTIVE = "assistant_active"
     private const val KEY_FLOATING_ENABLED = "floating_overlay_enabled"
     private const val KEY_ENABLED_PACKAGES = "enabled_packages"
@@ -48,7 +54,15 @@ object RideAssistConfigStore {
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
-    fun getMinimumFare(context: Context): Int = prefs(context).getInt(KEY_MIN_FARE, 200)
+    fun getMinimumFare(context: Context): Int = prefs(context).getInt(KEY_MIN_FARE, 300)
+    fun getComparisonMethod(context: Context): String = prefs(context).getString(KEY_COMPARISON_METHOD, "gte") ?: "gte"
+    fun getNotificationDelaySeconds(context: Context): Int =
+        prefs(context).getInt(KEY_NOTIFICATION_DELAY, 1).coerceIn(1, 5)
+    fun isLocationFilterEnabled(context: Context): Boolean =
+        prefs(context).getBoolean(KEY_LOCATION_FILTER_ENABLED, false)
+    fun getFromLocation(context: Context): String? = prefs(context).getString(KEY_FROM_LOCATION, null)
+    fun getToLocation(context: Context): String? = prefs(context).getString(KEY_TO_LOCATION, null)
+    fun isFilterConfigured(context: Context): Boolean = prefs(context).getBoolean(KEY_FILTER_CONFIGURED, false)
     fun isAssistantActive(context: Context): Boolean = prefs(context).getBoolean(KEY_ASSISTANT_ACTIVE, false)
     fun isFloatingEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_FLOATING_ENABLED, false)
     fun isSoundEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_SOUND_ENABLED, true)
@@ -64,6 +78,12 @@ object RideAssistConfigStore {
     fun saveConfig(
         context: Context,
         minimumFareInr: Int,
+        fareComparisonMethod: String,
+        notificationDelaySeconds: Int,
+        locationFilterEnabled: Boolean,
+        fromLocation: String?,
+        toLocation: String?,
+        filterConfigured: Boolean,
         assistantActive: Boolean,
         floatingOverlayEnabled: Boolean,
         enabledPackages: Set<String>,
@@ -72,6 +92,12 @@ object RideAssistConfigStore {
     ) {
         prefs(context).edit()
             .putInt(KEY_MIN_FARE, minimumFareInr)
+            .putString(KEY_COMPARISON_METHOD, fareComparisonMethod)
+            .putInt(KEY_NOTIFICATION_DELAY, notificationDelaySeconds.coerceIn(1, 5))
+            .putBoolean(KEY_LOCATION_FILTER_ENABLED, locationFilterEnabled)
+            .putString(KEY_FROM_LOCATION, fromLocation?.takeIf { it.isNotBlank() })
+            .putString(KEY_TO_LOCATION, toLocation?.takeIf { it.isNotBlank() })
+            .putBoolean(KEY_FILTER_CONFIGURED, filterConfigured)
             .putBoolean(KEY_ASSISTANT_ACTIVE, assistantActive)
             .putBoolean(KEY_FLOATING_ENABLED, floatingOverlayEnabled)
             .putStringSet(KEY_ENABLED_PACKAGES, enabledPackages)

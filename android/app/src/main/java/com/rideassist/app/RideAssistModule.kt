@@ -1,12 +1,19 @@
 package com.rideassist.app
 
 import android.Manifest
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.location.Geocoder
+import android.location.Location
+import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import java.util.Locale
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.ActivityEventListener
@@ -24,6 +31,7 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
     companion object {
         private const val REQUEST_RAZORPAY_CHECKOUT = 9042
         private const val REQUEST_POST_NOTIFICATIONS = 9043
+        private const val REQUEST_LOCATION_PERMISSION = 9044
     }
 
     private var pendingPaymentPromise: Promise? = null
@@ -80,16 +88,120 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
         promise.resolve(map)
     }
 
+    private fun hasLocationPermission(): Boolean {
+        val fine = ContextCompat.checkSelfPermission(reactContext, Manifest.permission.ACCESS_FINE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        val coarse = ContextCompat.checkSelfPermission(reactContext, Manifest.permission.ACCESS_COARSE_LOCATION) ==
+            PackageManager.PERMISSION_GRANTED
+        return fine || coarse
+    }
+
     @ReactMethod
     fun getPermissionStatus(promise: Promise) {
         val map = Arguments.createMap().apply {
             putBoolean("overlayPermissionGranted", Settings.canDrawOverlays(reactContext))
             putBoolean("notificationListenerGranted", isNotificationListenerEnabled())
             putBoolean("postNotificationsGranted", RideAssistAlertNotifier.canPostNotifications(reactContext))
+            putBoolean("locationPermissionGranted", hasLocationPermission())
             putBoolean("floatingServiceRunning", RideAssistForegroundService.isRunning)
+            putBoolean("assistantServiceActive", RideAssistConfigStore.isAssistantActive(reactContext))
             putBoolean("entitlementValid", RideAssistConfigStore.hasValidEntitlement(reactContext))
         }
         promise.resolve(map)
+    }
+
+    @ReactMethod
+    fun requestLocationPermission(promise: Promise) {
+        if (hasLocationPermission()) {
+            promise.resolve(true)
+            return
+        }
+        val activity = currentActivity
+        if (activity != null) {
+            ActivityCompat.requestPermissions(
+                activity,
+                arrayOf(
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                ),
+                REQUEST_LOCATION_PERMISSION
+            )
+            promise.resolve(true)
+        } else {
+            promise.resolve(false)
+        }
+    }
+
+    /**
+     * One-shot current location lookup executed ONLY when explicitly requested by the driver
+     * after location permission is granted. Never polls or tracks location in the background.
+     */
+    @SuppressLint("MissingPermission")
+    @ReactMethod
+    fun getCurrentLocationName(promise: Promise) {
+        if (!hasLocationPermission()) {
+            promise.reject("LOCATION_PERMISSION_REQUIRED", "Grant location permission to use your current location.")
+            return
+        }
+        try {
+            val lm = reactContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val providers = listOf(
+                LocationManager.GPS_PROVIDER,
+                LocationManager.NETWORK_PROVIDER,
+                LocationManager.PASSIVE_PROVIDER
+            )
+            var best: Location? = null
+            for (provider in providers) {
+                if (!lm.isProviderEnabled(provider)) continue
+                val loc = try {
+                    lm.getLastKnownLocation(provider)
+                } catch (_: Exception) {
+                    null
+                }
+                if (loc != null && (best == null || loc.accuracy < best.accuracy)) {
+                    best = loc
+                }
+            }
+            if (best == null) {
+                promise.reject(
+                    "LOCATION_UNAVAILABLE",
+                    "Current GPS fix is not yet available. Ensure device Location/GPS is enabled or type your area manually."
+                )
+                return
+            }
+
+            var resolvedLabel: String? = null
+            try {
+                if (Geocoder.isPresent()) {
+                    val geocoder = Geocoder(reactContext, Locale.getDefault())
+                    @Suppress("DEPRECATION")
+                    val addresses = geocoder.getFromLocation(best.latitude, best.longitude, 1)
+                    val addr = addresses?.firstOrNull()
+                    if (addr != null) {
+                        val parts = listOfNotNull(
+                            addr.subLocality?.takeIf { it.isNotBlank() },
+                            addr.locality?.takeIf { it.isNotBlank() },
+                            addr.subAdminArea?.takeIf { it.isNotBlank() }
+                        ).distinct()
+                        if (parts.isNotEmpty()) {
+                            resolvedLabel = parts.joinToString(", ")
+                        }
+                    }
+                }
+            } catch (_: Exception) {
+                // Fallback cleanly to formatted coordinates when reverse geocoder is offline
+            }
+
+            val label = resolvedLabel ?: String.format(
+                Locale.US,
+                "Current Location (%.4f, %.4f)",
+                best.latitude,
+                best.longitude
+            )
+            promise.resolve(label)
+        } catch (ex: Exception) {
+            promise.reject("LOCATION_ERROR", ex.message ?: "Unable to read current location.")
+        }
     }
 
     @ReactMethod
@@ -136,7 +248,29 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun syncAssistantConfig(config: ReadableMap, promise: Promise) {
-        val minFare = if (config.hasKey("minimumFareInr")) config.getInt("minimumFareInr") else 200
+        val minFare = if (config.hasKey("minimumFareInr")) config.getInt("minimumFareInr") else 300
+        val comparisonMethod = if (config.hasKey("fareComparisonMethod") && !config.isNull("fareComparisonMethod")) {
+            config.getString("fareComparisonMethod") ?: "gte"
+        } else {
+            "gte"
+        }
+        val delaySeconds = if (config.hasKey("notificationDelaySeconds")) {
+            config.getInt("notificationDelaySeconds").coerceIn(1, 5)
+        } else {
+            1
+        }
+        val locationFilterEnabled = config.hasKey("locationFilterEnabled") && config.getBoolean("locationFilterEnabled")
+        val fromLocation = if (config.hasKey("fromLocation") && !config.isNull("fromLocation")) {
+            config.getString("fromLocation")
+        } else {
+            null
+        }
+        val toLocation = if (config.hasKey("toLocation") && !config.isNull("toLocation")) {
+            config.getString("toLocation")
+        } else {
+            null
+        }
+        val filterConfigured = config.hasKey("filterConfigured") && config.getBoolean("filterConfigured")
         val active = config.hasKey("assistantActive") && config.getBoolean("assistantActive")
         val floating = config.hasKey("floatingOverlayEnabled") && config.getBoolean("floatingOverlayEnabled")
         val sound = !config.hasKey("soundAlertsEnabled") || config.getBoolean("soundAlertsEnabled")
@@ -147,12 +281,27 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
             val arr = config.getArray("enabledPackages")
             if (arr != null) {
                 for (i in 0 until arr.size()) {
-                    arr.getString(i)?.let { packages.add(it) }
+                    val pkg = arr.getString(i)
+                    if (!pkg.isNullOrBlank()) packages.add(pkg)
                 }
             }
         }
 
-        RideAssistConfigStore.saveConfig(reactContext, minFare, active, floating, packages, sound, vibration)
+        RideAssistConfigStore.saveConfig(
+            context = reactContext,
+            minimumFareInr = minFare,
+            fareComparisonMethod = comparisonMethod,
+            notificationDelaySeconds = delaySeconds,
+            locationFilterEnabled = locationFilterEnabled,
+            fromLocation = fromLocation,
+            toLocation = toLocation,
+            filterConfigured = filterConfigured,
+            assistantActive = active,
+            floatingOverlayEnabled = floating,
+            enabledPackages = packages,
+            soundAlertsEnabled = sound,
+            vibrationAlertsEnabled = vibration
+        )
 
         if (RideAssistForegroundService.isRunning) {
             val intent = Intent(reactContext, RideAssistForegroundService::class.java).apply {
@@ -199,6 +348,15 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
         }
         if (!Settings.canDrawOverlays(reactContext)) {
             promise.reject("OVERLAY_PERMISSION_REQUIRED", "Grant Android Display over other apps permission first.")
+            return
+        }
+        if (RideAssistForegroundService.isRunning) {
+            // Prevent duplicate foreground services: refresh existing instance in place
+            val refreshIntent = Intent(reactContext, RideAssistForegroundService::class.java).apply {
+                action = RideAssistForegroundService.ACTION_REFRESH
+            }
+            reactContext.startService(refreshIntent)
+            promise.resolve(true)
             return
         }
         val intent = Intent(reactContext, RideAssistForegroundService::class.java).apply {

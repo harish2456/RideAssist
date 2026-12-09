@@ -27,7 +27,13 @@ export const adminRefundSchema = z.object({
 });
 
 export const updateRidePreferencesSchema = z.object({
-  minimumFareInr: z.number().int().min(0).max(50000).optional(),
+  minimumFareInr: z.number().int().min(1).max(50000).optional(),
+  fareComparisonMethod: z.enum(['gte', 'gt', 'eq']).optional(),
+  notificationDelaySeconds: z.number().int().min(1).max(5).optional(),
+  locationFilterEnabled: z.boolean().optional(),
+  fromLocation: z.string().trim().max(200).nullable().optional(),
+  toLocation: z.string().trim().max(200).nullable().optional(),
+  filterConfigured: z.boolean().optional(),
   assistantActive: z.boolean().optional(),
   floatingOverlayEnabled: z.boolean().optional(),
   soundAlertsEnabled: z.boolean().optional(),
@@ -44,6 +50,33 @@ export const updateRidePreferencesSchema = z.object({
     .nullable()
     .optional(),
   themeMode: z.enum(['light', 'dark', 'system']).optional(),
+});
+
+export const createVehicleSchema = z.object({
+  registrationNumber: z
+    .string()
+    .trim()
+    .min(4, 'Enter a valid vehicle registration number.')
+    .max(30)
+    .regex(/^[A-Za-z0-9\s\-]+$/, 'Registration number can only contain letters, numbers, spaces, or hyphens.'),
+  vehicleType: z.enum(['auto', 'bike', 'cab_mini', 'cab_sedan', 'cab_suv', 'ev', 'other']),
+  vehicleModel: z.string().trim().min(2, 'Enter vehicle model name.').max(100),
+  status: z.enum(['active', 'inactive', 'maintenance']).optional().default('active'),
+  isPrimary: z.boolean().optional().default(false),
+});
+
+export const updateVehicleSchema = z.object({
+  registrationNumber: z
+    .string()
+    .trim()
+    .min(4)
+    .max(30)
+    .regex(/^[A-Za-z0-9\s\-]+$/)
+    .optional(),
+  vehicleType: z.enum(['auto', 'bike', 'cab_mini', 'cab_sedan', 'cab_suv', 'ev', 'other']).optional(),
+  vehicleModel: z.string().trim().min(2).max(100).optional(),
+  status: z.enum(['active', 'inactive', 'maintenance']).optional(),
+  isPrimary: z.boolean().optional(),
 });
 
 export const updatePlatformPreferenceSchema = z.object({

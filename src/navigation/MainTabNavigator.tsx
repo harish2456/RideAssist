@@ -4,8 +4,6 @@ import { MainTabParamList } from './types';
 import { useTheme } from '../context/ThemeContext';
 import { AppIcon } from '../components/AppIcon';
 import { HomeDashboardScreen } from '../screens/dashboard/HomeDashboardScreen';
-import { PlatformManagementScreen } from '../screens/platforms/PlatformManagementScreen';
-import { RideActivityScreen } from '../screens/rides/RideActivityScreen';
 import { SubscriptionPlansScreen } from '../screens/subscriptions/SubscriptionPlansScreen';
 import { ProfileScreen } from '../screens/profile/ProfileScreen';
 
@@ -23,11 +21,13 @@ export const MainTabNavigator: React.FC = () => {
         tabBarStyle: {
           backgroundColor: palette.surface,
           borderTopColor: palette.border,
-          height: 64,
-          paddingBottom: 8,
-          paddingTop: 6,
+          borderTopWidth: 1,
+          height: 68,
+          paddingBottom: 10,
+          paddingTop: 8,
+          elevation: 12,
         },
-        tabBarLabelStyle: { fontSize: 11, fontWeight: '700' },
+        tabBarLabelStyle: { fontSize: 12, fontWeight: '700', letterSpacing: 0.2 },
       }}
     >
       <Tab.Screen
@@ -35,31 +35,15 @@ export const MainTabNavigator: React.FC = () => {
         component={HomeDashboardScreen}
         options={{
           title: 'Home',
-          tabBarIcon: ({ color, size }) => <AppIcon name="home" size={size - 2} color={color} />,
+          tabBarIcon: ({ color, size }) => <AppIcon name="home" size={size - 1} color={color} />,
         }}
       />
       <Tab.Screen
-        name="PlatformsTab"
-        component={PlatformManagementScreen}
-        options={{
-          title: 'Platforms',
-          tabBarIcon: ({ color, size }) => <AppIcon name="layers" size={size - 2} color={color} />,
-        }}
-      />
-      <Tab.Screen
-        name="ActivityTab"
-        component={RideActivityScreen}
-        options={{
-          title: 'Activity',
-          tabBarIcon: ({ color, size }) => <AppIcon name="activity" size={size - 2} color={color} />,
-        }}
-      />
-      <Tab.Screen
-        name="PlansTab"
+        name="SubscriptionTab"
         component={SubscriptionPlansScreen}
         options={{
-          title: 'Plans',
-          tabBarIcon: ({ color, size }) => <AppIcon name="crown" size={size - 2} color={color} />,
+          title: 'Subscription',
+          tabBarIcon: ({ color, size }) => <AppIcon name="crown" size={size - 1} color={color} />,
         }}
       />
       <Tab.Screen
@@ -67,7 +51,7 @@ export const MainTabNavigator: React.FC = () => {
         component={ProfileScreen}
         options={{
           title: 'Profile',
-          tabBarIcon: ({ color, size }) => <AppIcon name="user" size={size - 2} color={color} />,
+          tabBarIcon: ({ color, size }) => <AppIcon name="user" size={size - 1} color={color} />,
         }}
       />
     </Tab.Navigator>

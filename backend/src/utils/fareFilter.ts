@@ -174,17 +174,22 @@ export function extractFareFromNotificationText(title?: string, body?: string): 
   return { valid: false, fareInr: null, reason: 'NO_VALID_FARE_FOUND' };
 }
 
+export type FareComparisonMethod = 'gte' | 'gt' | 'eq';
+export type RouteMatchStatus = 'not_applicable' | 'matched' | 'mismatch' | 'route_info_unavailable';
+
 export interface FareEvaluationResult {
   valid: boolean;
   isEligible: boolean;
   detectedFareInr: number | null;
   minimumFareInr: number;
+  comparisonMethod: FareComparisonMethod;
   reason: string;
 }
 
 export function evaluateFareThreshold(
   detectedFareInr: number | null | undefined,
-  minimumFareInr: number
+  minimumFareInr: number,
+  comparisonMethod: FareComparisonMethod = 'gte'
 ): FareEvaluationResult {
   if (
     detectedFareInr === null ||
@@ -199,6 +204,7 @@ export function evaluateFareThreshold(
       isEligible: false,
       detectedFareInr: null,
       minimumFareInr,
+      comparisonMethod,
       reason: 'INVALID_FARE_VALUE',
     };
   }
@@ -209,20 +215,100 @@ export function evaluateFareThreshold(
       isEligible: false,
       detectedFareInr,
       minimumFareInr,
+      comparisonMethod,
       reason: 'INVALID_MINIMUM_FARE',
     };
   }
 
   const normalizedFare = Math.round(detectedFareInr * 100) / 100;
-  const isEligible = normalizedFare >= minimumFareInr;
+  let isEligible = false;
+  if (comparisonMethod === 'gt') {
+    isEligible = normalizedFare > minimumFareInr;
+  } else if (comparisonMethod === 'eq') {
+    isEligible = Math.abs(normalizedFare - minimumFareInr) < 0.005;
+  } else {
+    isEligible = normalizedFare >= minimumFareInr;
+  }
 
   return {
     valid: true,
     isEligible,
     detectedFareInr: normalizedFare,
     minimumFareInr,
-    reason: isEligible ? 'MEETS_MINIMUM_FARE' : 'BELOW_MINIMUM_FARE',
+    comparisonMethod,
+    reason: isEligible ? 'MEETS_FARE_FILTER' : 'DOES_NOT_MEET_FARE_FILTER',
   };
+}
+
+function normalizeLocationTokens(value: string): string[] {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .split(/\s+/)
+    .filter((token) => token.length >= 3);
+}
+
+function textMatchesLocation(haystack: string, target: string): boolean {
+  const cleanHaystack = haystack.toLowerCase().trim();
+  const cleanTarget = target.toLowerCase().trim();
+  if (!cleanHaystack || !cleanTarget) return false;
+  if (cleanHaystack.includes(cleanTarget)) return true;
+  const tokens = normalizeLocationTokens(cleanTarget);
+  if (tokens.length === 0) return false;
+  return tokens.every((t) => cleanHaystack.includes(t));
+}
+
+/**
+ * Evaluates configured From/To location filtering honestly.
+ * Never falsely claims a route match when source notifications do not provide route details.
+ */
+export function evaluateRouteMatch(params: {
+  locationFilterEnabled: boolean;
+  fromLocation?: string | null;
+  toLocation?: string | null;
+  pickupInfo?: string | null;
+  dropInfo?: string | null;
+  rawText?: string | null;
+}): { status: RouteMatchStatus; passes: boolean } {
+  if (!params.locationFilterEnabled) {
+    return { status: 'not_applicable', passes: true };
+  }
+
+  const wantFrom = (params.fromLocation ?? '').trim();
+  const wantTo = (params.toLocation ?? '').trim();
+  if (!wantFrom && !wantTo) {
+    return { status: 'not_applicable', passes: true };
+  }
+
+  const pickup = (params.pickupInfo ?? '').trim();
+  const drop = (params.dropInfo ?? '').trim();
+  const raw = (params.rawText ?? '').trim();
+
+  if (wantFrom && !pickup && !raw) {
+    return { status: 'route_info_unavailable', passes: false };
+  }
+  if (wantTo && !drop && !raw) {
+    return { status: 'route_info_unavailable', passes: false };
+  }
+
+  // If both From and To are configured, require drop or arrow/to delimiter in raw text to avoid false matches
+  if (wantFrom && wantTo && !drop) {
+    const hasDestinationDelimiter = /\bto\b|→|->/i.test(raw);
+    if (!hasDestinationDelimiter) {
+      return { status: 'route_info_unavailable', passes: false };
+    }
+  }
+
+  const fromHaystack = pickup || raw;
+  const toHaystack = drop || raw;
+
+  const fromOk = !wantFrom || textMatchesLocation(fromHaystack, wantFrom);
+  const toOk = !wantTo || textMatchesLocation(toHaystack, wantTo);
+
+  if (fromOk && toOk) {
+    return { status: 'matched', passes: true };
+  }
+  return { status: 'mismatch', passes: false };
 }
 
 export function validateNotificationTimestamp(

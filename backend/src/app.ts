@@ -10,6 +10,7 @@ import subscriptionRoutes from './routes/subscriptionRoutes';
 import paymentRoutes from './routes/paymentRoutes';
 import rideRoutes from './routes/rideRoutes';
 import supportRoutes from './routes/supportRoutes';
+import vehicleRoutes from './routes/vehicleRoutes';
 import adminRoutes from './routes/adminRoutes';
 import { razorpayWebhookHandler } from './webhooks/razorpayWebhook';
 
@@ -77,6 +78,7 @@ export function createApp() {
   app.use('/api/v1/payments', paymentRoutes);
   app.use('/api/v1/rides', rideRoutes);
   app.use('/api/v1/support', supportRoutes);
+  app.use('/api/v1/vehicles', vehicleRoutes);
   app.use('/api/v1/admin', adminRoutes);
 
   app.use((_req, res) => {

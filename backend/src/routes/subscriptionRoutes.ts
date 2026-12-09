@@ -10,6 +10,7 @@ router.get('/plans', subscriptionController.getPlans);
 
 router.use(requireAuth);
 router.get('/current', subscriptionController.getCurrentSubscription);
+router.get('/history', subscriptionController.getSubscriptionHistory);
 router.post('/cancel', validateBody(cancelSubscriptionSchema), subscriptionController.cancelSubscription);
 
 export default router;

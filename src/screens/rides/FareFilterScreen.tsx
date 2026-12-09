@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import React, { useEffect, useState } from 'react';
+import { StyleSheet, Switch, Text, TextInput, TouchableOpacity, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../navigation/types';
 import {
@@ -10,84 +10,258 @@ import {
   ScreenContainer,
   ScreenHeader,
 } from '../../components/UIKit';
+import { AppIcon } from '../../components/AppIcon';
 import { useTheme } from '../../context/ThemeContext';
 import { useAppStore } from '../../store/useAppStore';
-import { PRESET_MINIMUM_FARES } from '../../constants/config';
-import { formatInr, isFareEligible } from '../../utils/fareFilter';
+import { RideAssistNative } from '../../android/RideAssistNative';
+import {
+  FARE_COMPARISON_OPTIONS,
+  NOTIFICATION_DELAY_OPTIONS,
+  PRESET_MINIMUM_FARES,
+} from '../../constants/config';
+import { FareComparisonMethod } from '../../types';
+import {
+  formatComparisonExample,
+  formatComparisonSymbol,
+  formatInr,
+  isFareEligible,
+} from '../../utils/fareFilter';
 import { radius, spacing, typography } from '../../theme/theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'FareFilter'>;
 
-export const FareFilterScreen: React.FC<Props> = ({ navigation }) => {
+export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
   const { palette } = useTheme();
+  const activationFlow = Boolean(route.params?.activationFlow);
+
   const preferences = useAppStore((s) => s.preferences);
-  const updateMinimumFare = useAppStore((s) => s.updateMinimumFare);
+  const androidPermissions = useAppStore((s) => s.androidPermissions);
+  const refreshPermissions = useAppStore((s) => s.refreshPermissions);
+  const saveFareFilterConfig = useAppStore((s) => s.saveFareFilterConfig);
+  const confirmAndActivateAssistant = useAppStore((s) => s.confirmAndActivateAssistant);
 
-  const [selected, setSelected] = useState<number>(preferences.minimumFareInr);
-  const [customInput, setCustomInput] = useState<string>(String(preferences.minimumFareInr));
-  const [saving, setSaving] = useState(false);
-  const [saved, setSaved] = useState(false);
+  const [amountInput, setAmountInput] = useState<string>(String(preferences.minimumFareInr));
+  const [comparisonMethod, setComparisonMethod] = useState<FareComparisonMethod>(
+    preferences.fareComparisonMethod
+  );
+  const [delaySeconds, setDelaySeconds] = useState<number>(preferences.notificationDelaySeconds);
+  const [locationEnabled, setLocationEnabled] = useState<boolean>(preferences.locationFilterEnabled);
+  const [fromLocation, setFromLocation] = useState<string>(preferences.fromLocation ?? '');
+  const [toLocation, setToLocation] = useState<string>(preferences.toLocation ?? '');
+
+  const [savingOnly, setSavingOnly] = useState(false);
+  const [activating, setActivating] = useState(false);
+  const [locatingField, setLocatingField] = useState<'from' | 'to' | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [successMsg, setSuccessMsg] = useState<string | null>(null);
 
-  const pickPreset = (amt: number) => {
-    setSelected(amt);
-    setCustomInput(String(amt));
-    setSaved(false);
-    setError(null);
+  useEffect(() => {
+    void refreshPermissions();
+  }, [refreshPermissions]);
+
+  const parsedFare = Number(amountInput);
+  const previewFare = Number.isFinite(parsedFare) && parsedFare > 0 ? Math.round(parsedFare) : 0;
+  const opSymbol = formatComparisonSymbol(comparisonMethod);
+
+  const validateFields = (): string | null => {
+    if (!Number.isFinite(parsedFare) || parsedFare < 1 || parsedFare > 50000) {
+      return 'Enter a valid positive minimum fare between ₹1 and ₹50,000.';
+    }
+    if (delaySeconds < 1 || delaySeconds > 5) {
+      return 'Select a notification delay between 1 and 5 seconds.';
+    }
+    if (locationEnabled && !fromLocation.trim() && !toLocation.trim()) {
+      return 'Enter a Pickup (From) or Destination (To) location, or turn off Location Filtering.';
+    }
+    return null;
   };
 
-  const handleSave = async () => {
-    const val = Number(customInput);
-    if (!Number.isFinite(val) || val < 20 || val > 50000) {
-      setError('Enter a minimum fare between ₹20 and ₹50,000.');
+  const buildPayload = () => ({
+    minimumFareInr: Math.round(parsedFare),
+    fareComparisonMethod: comparisonMethod,
+    notificationDelaySeconds: delaySeconds,
+    locationFilterEnabled: locationEnabled,
+    fromLocation: fromLocation.trim() || null,
+    toLocation: toLocation.trim() || null,
+  });
+
+  const handleUseCurrentLocation = async (target: 'from' | 'to') => {
+    setError(null);
+    setErrorCode(null);
+    setLocatingField(target);
+    try {
+      const perms = await refreshPermissions();
+      if (!perms.locationPermissionGranted) {
+        await RideAssistNative.requestLocationPermission();
+        const updatedPerms = await refreshPermissions();
+        if (!updatedPerms.locationPermissionGranted) {
+          setError(
+            'Location permission is required only to fill your current area once. Grant permission or type your area manually.'
+          );
+          return;
+        }
+      }
+      const areaName = await RideAssistNative.getCurrentLocationName();
+      if (target === 'from') {
+        setFromLocation(areaName);
+      } else {
+        setToLocation(areaName);
+      }
+    } catch (err) {
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Unable to detect current location. You can type your location manually.'
+      );
+    } finally {
+      setLocatingField(null);
+    }
+  };
+
+  const handleSwapLocations = () => {
+    const prevFrom = fromLocation;
+    setFromLocation(toLocation);
+    setToLocation(prevFrom);
+    setSuccessMsg(null);
+  };
+
+  const handleClearLocations = () => {
+    setFromLocation('');
+    setToLocation('');
+    setSuccessMsg(null);
+  };
+
+  const handleSaveOnly = async () => {
+    setError(null);
+    setErrorCode(null);
+    setSuccessMsg(null);
+    const errMsg = validateFields();
+    if (errMsg) {
+      setError(errMsg);
       return;
     }
-    setSaving(true);
-    setError(null);
+
+    setSavingOnly(true);
     try {
-      await updateMinimumFare(Math.round(val));
-      setSaved(true);
+      await saveFareFilterConfig(buildPayload());
+      setSuccessMsg(
+        `Settings saved (${opSymbol} ${formatInr(previewFare)}, ${delaySeconds}s delay${
+          locationEnabled ? ', route filter ON' : ''
+        }).`
+      );
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to save minimum fare.');
+      setError(err instanceof Error ? err.message : 'Unable to save fare filter settings.');
     } finally {
-      setSaving(false);
+      setSavingOnly(false);
     }
   };
+
+  const handleConfirmAndActivate = async () => {
+    setError(null);
+    setErrorCode(null);
+    setSuccessMsg(null);
+    const errMsg = validateFields();
+    if (errMsg) {
+      setError(errMsg);
+      return;
+    }
+
+    setActivating(true);
+    try {
+      const res = await confirmAndActivateAssistant(buildPayload());
+      if (!res.ok) {
+        setError(res.error ?? 'Could not activate RideAssist.');
+        setErrorCode(res.code ?? null);
+        if (res.code === 'SUBSCRIPTION_REQUIRED') {
+          navigation.navigate('SubscriptionPlans');
+        }
+        return;
+      }
+
+      // Navigate cleanly back to Home Screen showing ASSISTANT ACTIVE
+      navigation.navigate('MainTabs');
+    } finally {
+      setActivating(false);
+    }
+  };
+
+  const sampleFares = previewFare > 0
+    ? [Math.max(50, previewFare - 50), Math.max(1, previewFare - 1), previewFare, previewFare + 1, previewFare + 150]
+    : [150, 250, 299, 300, 450];
 
   return (
     <ScreenContainer>
       <ScreenHeader
         title="Ride Fare Filter"
-        subtitle="Set your minimum fare threshold"
+        subtitle={
+          activationFlow
+            ? 'Review your rules and tap Confirm to start RideAssist'
+            : 'Configure fare rules, timing & route filter'
+        }
         onBack={() => navigation.goBack()}
       />
 
-      <Card darkNavy style={{ alignItems: 'center', paddingVertical: spacing.xxl, gap: 6 }}>
-        <Text style={[typography.caption, { color: '#93C5FD' }]}>ACTIVE MINIMUM FARE</Text>
-        <Text style={styles.bigAmount}>{formatInr(selected)}</Text>
-        <Text style={[typography.caption, { color: '#CBD5E1' }]}>
-          Alerts trigger only for fares ≥ {formatInr(selected)}
+      {/* Live Rule Hero Card */}
+      <Card darkNavy style={{ alignItems: 'center', paddingVertical: spacing.xl, gap: 6 }}>
+        <Badge
+          label={`RULE: FARE ${opSymbol} ${formatInr(previewFare)} • ${delaySeconds}S DELAY`}
+          tone="primary"
+        />
+        <Text style={styles.bigAmount}>
+          {opSymbol} {formatInr(previewFare)}
+        </Text>
+        <Text style={[typography.caption, { color: '#CBD5E1', textAlign: 'center' }]}>
+          {formatComparisonExample(comparisonMethod, previewFare)}
         </Text>
       </Card>
 
+      {/* A. Minimum Fare Amount */}
       <Card style={{ gap: spacing.md }}>
-        <Text style={[typography.h3, { color: palette.textPrimary }]}>Quick Presets</Text>
-        <View style={styles.grid}>
+        <Text style={[typography.h3, { color: palette.textPrimary }]}>Minimum Fare Amount (INR)</Text>
+        <View style={[styles.inputRow, { backgroundColor: palette.background, borderColor: palette.border }]}>
+          <Text style={[typography.h2, { color: palette.primary, paddingLeft: spacing.md }]}>₹</Text>
+          <TextInput
+            value={amountInput}
+            onChangeText={(t) => {
+              const digits = t.replace(/\D/g, '').slice(0, 5);
+              setAmountInput(digits);
+              setError(null);
+              setSuccessMsg(null);
+            }}
+            keyboardType="number-pad"
+            placeholder="300"
+            placeholderTextColor={palette.textMuted}
+            style={[styles.fareInput, { color: palette.textPrimary }]}
+            accessibilityLabel="Minimum fare amount in rupees"
+          />
+        </View>
+
+        <View style={styles.presetGrid}>
           {PRESET_MINIMUM_FARES.map((amt) => {
-            const active = selected === amt;
+            const isSelected = previewFare === amt;
             return (
               <TouchableOpacity
                 key={amt}
-                onPress={() => pickPreset(amt)}
+                onPress={() => {
+                  setAmountInput(String(amt));
+                  setError(null);
+                  setSuccessMsg(null);
+                }}
                 style={[
                   styles.presetBtn,
                   {
-                    backgroundColor: active ? palette.primary : palette.background,
-                    borderColor: active ? palette.primary : palette.border,
+                    backgroundColor: isSelected ? palette.primary : palette.background,
+                    borderColor: isSelected ? palette.primary : palette.border,
                   },
                 ]}
               >
-                <Text style={[typography.bodyMedium, { color: active ? '#FFFFFF' : palette.textPrimary }]}>
+                <Text
+                  style={[
+                    typography.bodyMedium,
+                    { color: isSelected ? '#FFFFFF' : palette.textPrimary },
+                  ]}
+                >
                   ₹{amt}
                 </Text>
               </TouchableOpacity>
@@ -96,67 +270,409 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation }) => {
         </View>
       </Card>
 
+      {/* B. Select Fare Comparison Method */}
+      <Card style={{ gap: spacing.sm }}>
+        <Text style={[typography.h3, { color: palette.textPrimary }]}>
+          Select Fare Comparison Method
+        </Text>
+        <View style={{ gap: spacing.sm }}>
+          {FARE_COMPARISON_OPTIONS.map((opt) => {
+            const active = comparisonMethod === opt.value;
+            return (
+              <TouchableOpacity
+                key={opt.value}
+                onPress={() => {
+                  setComparisonMethod(opt.value);
+                  setSuccessMsg(null);
+                }}
+                style={[
+                  styles.methodOption,
+                  {
+                    backgroundColor: active ? palette.primaryLight : palette.background,
+                    borderColor: active ? palette.primary : palette.border,
+                  },
+                ]}
+                accessibilityRole="radio"
+                accessibilityState={{ selected: active }}
+              >
+                <View
+                  style={[
+                    styles.symbolCircle,
+                    { backgroundColor: active ? palette.primary : palette.surface },
+                  ]}
+                >
+                  <Text
+                    style={{
+                      color: active ? '#FFFFFF' : palette.textPrimary,
+                      fontWeight: '800',
+                      fontSize: 16,
+                    }}
+                  >
+                    {opt.symbol}
+                  </Text>
+                </View>
+                <Text
+                  style={[
+                    typography.bodyMedium,
+                    { color: palette.textPrimary, flex: 1 },
+                  ]}
+                >
+                  {opt.title}
+                </Text>
+                {active ? <AppIcon name="check-circle" size={20} color={palette.primary} /> : null}
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+
+        <View style={[styles.exampleBox, { backgroundColor: palette.background }]}>
+          <Text style={[typography.micro, { color: palette.primary }]}>EXAMPLE</Text>
+          <Text style={[typography.caption, { color: palette.textSecondary, marginTop: 2 }]}>
+            {formatComparisonExample(comparisonMethod, previewFare || 300)}
+          </Text>
+        </View>
+      </Card>
+
+      {/* C. Notification Delay (1–5 sec) */}
       <Card style={{ gap: spacing.md }}>
-        <Text style={[typography.h3, { color: palette.textPrimary }]}>Custom Amount (₹)</Text>
-        <View style={[styles.inputRow, { backgroundColor: palette.background, borderColor: palette.border }]}>
-          <Text style={[typography.h2, { color: palette.primary, paddingLeft: spacing.md }]}>₹</Text>
-          <TextInput
-            value={customInput}
-            onChangeText={(t) => {
-              const digits = t.replace(/\D/g, '').slice(0, 5);
-              setCustomInput(digits);
-              const n = Number(digits);
-              if (Number.isFinite(n)) setSelected(n);
-              setSaved(false);
+        <View style={styles.rowBetween}>
+          <View style={{ flex: 1 }}>
+            <Text style={[typography.h3, { color: palette.textPrimary }]}>Notification Delay</Text>
+            <Text style={[typography.caption, { color: palette.textMuted }]}>
+              Non-blocking alert dispatch timing (1–5 seconds)
+            </Text>
+          </View>
+          <Badge label={`${delaySeconds} SEC`} tone="primary" />
+        </View>
+
+        <View style={styles.delayRow}>
+          {NOTIFICATION_DELAY_OPTIONS.map((sec) => {
+            const active = delaySeconds === sec;
+            return (
+              <TouchableOpacity
+                key={sec}
+                onPress={() => {
+                  setDelaySeconds(sec);
+                  setSuccessMsg(null);
+                }}
+                style={[
+                  styles.delayPill,
+                  {
+                    backgroundColor: active ? palette.primary : palette.background,
+                    borderColor: active ? palette.primary : palette.border,
+                  },
+                ]}
+              >
+                <Text
+                  style={[
+                    typography.bodyMedium,
+                    { color: active ? '#FFFFFF' : palette.textPrimary, fontSize: 13 },
+                  ]}
+                >
+                  {sec} sec
+                </Text>
+              </TouchableOpacity>
+            );
+          })}
+        </View>
+      </Card>
+
+      {/* D. Location Filter — From and To */}
+      <Card style={{ gap: spacing.md }}>
+        <View style={styles.rowBetween}>
+          <View style={{ flex: 1 }}>
+            <Text style={[typography.h3, { color: palette.textPrimary }]}>
+              Select Your Ride Location
+            </Text>
+            <Text style={[typography.caption, { color: palette.textMuted }]}>
+              {locationEnabled
+                ? 'Filter rides matching your pickup & destination'
+                : 'Disabled — fare filtering runs across all routes'}
+            </Text>
+          </View>
+          <Switch
+            value={locationEnabled}
+            onValueChange={(val) => {
+              setLocationEnabled(val);
               setError(null);
+              setSuccessMsg(null);
             }}
-            keyboardType="number-pad"
-            placeholder="300"
-            placeholderTextColor={palette.textMuted}
-            style={[styles.input, { color: palette.textPrimary }]}
+            trackColor={{ false: palette.border, true: palette.accentGreen }}
+            thumbColor="#FFFFFF"
+            accessibilityLabel="Enable location filter"
           />
         </View>
 
-        {error ? <Text style={[typography.caption, { color: palette.danger }]}>{error}</Text> : null}
+        {locationEnabled ? (
+          <View style={{ gap: spacing.sm }}>
+            {/* From Location */}
+            <View style={{ gap: 6 }}>
+              <View style={styles.rowBetween}>
+                <View style={styles.inlineLabel}>
+                  <AppIcon name="map-pin" size={15} color={palette.accentGreen} />
+                  <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>
+                    From Location (Pickup)
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => void handleUseCurrentLocation('from')}
+                  disabled={locatingField !== null}
+                  style={styles.currentLocBtn}
+                >
+                  <AppIcon name="navigation" size={13} color={palette.primary} />
+                  <Text style={[typography.micro, { color: palette.primary }]}>
+                    {locatingField === 'from' ? 'Locating...' : 'Use Current'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              <View
+                style={[
+                  styles.searchInputWrap,
+                  { backgroundColor: palette.background, borderColor: palette.border },
+                ]}
+              >
+                <AppIcon name="search" size={16} color={palette.textMuted} />
+                <TextInput
+                  value={fromLocation}
+                  onChangeText={(t) => {
+                    setFromLocation(t);
+                    setError(null);
+                  }}
+                  placeholder="e.g., Bengaluru Majestic"
+                  placeholderTextColor={palette.textMuted}
+                  style={[styles.searchInput, { color: palette.textPrimary }]}
+                />
+                {fromLocation.length > 0 ? (
+                  <TouchableOpacity onPress={() => setFromLocation('')} accessibilityLabel="Clear pickup">
+                    <AppIcon name="x" size={16} color={palette.textMuted} />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            </View>
 
-        <PrimaryButton
-          label={`Save Minimum Fare (${formatInr(selected)})`}
-          loading={saving}
-          onPress={handleSave}
-        />
+            {/* Swap & Clear Row */}
+            <View style={styles.routeActionsRow}>
+              <TouchableOpacity
+                onPress={handleSwapLocations}
+                style={[styles.routeActionChip, { borderColor: palette.border, backgroundColor: palette.background }]}
+              >
+                <AppIcon name="swap" size={14} color={palette.primary} />
+                <Text style={[typography.micro, { color: palette.primary }]}>Swap From / To</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                onPress={handleClearLocations}
+                style={[styles.routeActionChip, { borderColor: palette.border, backgroundColor: palette.background }]}
+              >
+                <AppIcon name="x" size={14} color={palette.textSecondary} />
+                <Text style={[typography.micro, { color: palette.textSecondary }]}>Clear Both</Text>
+              </TouchableOpacity>
+            </View>
 
-        {saved ? (
-          <InfoBanner
-            title="Minimum Fare Saved"
-            description={`Synced to server and Android companion overlay: ≥ ${formatInr(selected)}.`}
-            tone="success"
-          />
+            {/* To Location */}
+            <View style={{ gap: 6 }}>
+              <View style={styles.rowBetween}>
+                <View style={styles.inlineLabel}>
+                  <AppIcon name="map-pin" size={15} color={palette.primary} />
+                  <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>
+                    To Location (Destination)
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => void handleUseCurrentLocation('to')}
+                  disabled={locatingField !== null}
+                  style={styles.currentLocBtn}
+                >
+                  <AppIcon name="navigation" size={13} color={palette.primary} />
+                  <Text style={[typography.micro, { color: palette.primary }]}>
+                    {locatingField === 'to' ? 'Locating...' : 'Use Current'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+              <View
+                style={[
+                  styles.searchInputWrap,
+                  { backgroundColor: palette.background, borderColor: palette.border },
+                ]}
+              >
+                <AppIcon name="search" size={16} color={palette.textMuted} />
+                <TextInput
+                  value={toLocation}
+                  onChangeText={(t) => {
+                    setToLocation(t);
+                    setError(null);
+                  }}
+                  placeholder="e.g., Electronic City"
+                  placeholderTextColor={palette.textMuted}
+                  style={[styles.searchInput, { color: palette.textPrimary }]}
+                />
+                {toLocation.length > 0 ? (
+                  <TouchableOpacity onPress={() => setToLocation('')} accessibilityLabel="Clear destination">
+                    <AppIcon name="x" size={16} color={palette.textMuted} />
+                  </TouchableOpacity>
+                ) : null}
+              </View>
+            </View>
+
+            {/* Selected Location Cards */}
+            {fromLocation.trim() || toLocation.trim() ? (
+              <View style={[styles.selectedRouteCard, { backgroundColor: palette.primaryLight }]}>
+                <Text style={[typography.micro, { color: palette.primary }]}>SELECTED ROUTE FILTER</Text>
+                <Text style={[typography.bodyMedium, { color: palette.textPrimary, marginTop: 3 }]}>
+                  From: {fromLocation.trim() || 'Any pickup area'}
+                </Text>
+                <Text style={[typography.bodyMedium, { color: palette.textPrimary, marginTop: 2 }]}>
+                  To: {toLocation.trim() || 'Any destination area'}
+                </Text>
+              </View>
+            ) : null}
+
+            <InfoBanner
+              title="Location Matching & Maps Provider Notice"
+              description="Live autocomplete suggestions require a backend-configured Places API key (no secrets are embedded in the mobile app). If an incoming ride notification does not include route details, it is honestly marked as 'Route information unavailable' rather than falsely matched."
+              tone="info"
+            />
+          </View>
         ) : null}
       </Card>
 
+      {/* Dynamic Threshold Preview */}
       <Card style={{ gap: spacing.xs }}>
         <Text style={[typography.h3, { color: palette.textPrimary, marginBottom: 4 }]}>
-          Threshold Preview
+          Live Rule Preview ({opSymbol} {formatInr(previewFare)})
         </Text>
-        {[150, 250, 299, 300, 450].map((sample) => {
-          const ok = isFareEligible(sample, selected);
+        {sampleFares.map((sample, idx) => {
+          const ok = isFareEligible(sample, previewFare, comparisonMethod);
           return (
-            <View key={sample} style={[styles.previewRow, { borderTopColor: palette.divider }]}>
-              <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>₹{sample} Ride</Text>
-              <Badge label={ok ? 'ELIGIBLE' : 'REJECT'} tone={ok ? 'success' : 'neutral'} />
+            <View key={`${sample}-${idx}`} style={[styles.previewRow, { borderTopColor: palette.divider }]}>
+              <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>
+                {formatInr(sample)} Ride
+              </Text>
+              <Badge label={ok ? 'QUALIFIES' : 'REJECT'} tone={ok ? 'success' : 'neutral'} />
             </View>
           );
         })}
       </Card>
+
+      {/* Validation / Activation Feedback */}
+      {error ? (
+        <Card style={{ borderColor: palette.danger, borderWidth: 1.5, gap: spacing.sm }}>
+          <InfoBanner title="Action Needed" description={error} tone="warning" />
+          {errorCode === 'NOTIFICATION_LISTENER_REQUIRED' ? (
+            <PrimaryButton
+              label="Open Android Notification Access Settings"
+              variant="outline"
+              icon="bell"
+              onPress={() => void RideAssistNative.openNotificationListenerSettings()}
+            />
+          ) : null}
+        </Card>
+      ) : null}
+
+      {successMsg ? <InfoBanner title="Saved" description={successMsg} tone="success" /> : null}
+
+      {!androidPermissions.notificationListenerGranted && RideAssistNative.isAvailable() ? (
+        <InfoBanner
+          title="Notification Permission Required for Activation"
+          description="Grant Notification Access to RideAssist before confirming activation so permitted ride alerts can be monitored."
+          tone="warning"
+        />
+      ) : null}
+
+      {/* E. Confirm & Activate Assistant + Save Settings Only */}
+      <View style={{ gap: spacing.sm }}>
+        <PrimaryButton
+          label="CONFIRM & ACTIVATE ASSISTANT"
+          variant="success"
+          icon="power"
+          loading={activating}
+          disabled={savingOnly}
+          onPress={handleConfirmAndActivate}
+        />
+        <PrimaryButton
+          label="SAVE SETTINGS ONLY"
+          variant="outline"
+          icon="check"
+          loading={savingOnly}
+          disabled={activating}
+          onPress={handleSaveOnly}
+        />
+      </View>
     </ScreenContainer>
   );
 };
 
 const styles = StyleSheet.create({
-  bigAmount: { color: '#FFFFFF', fontSize: 44, fontWeight: '800', letterSpacing: -1 },
-  grid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
-  presetBtn: { width: '23%', paddingVertical: 13, borderRadius: radius.md, borderWidth: 1.5, alignItems: 'center' },
+  bigAmount: { color: '#FFFFFF', fontSize: 40, fontWeight: '800', letterSpacing: -1 },
+  rowBetween: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', gap: spacing.sm },
   inputRow: { flexDirection: 'row', alignItems: 'center', borderWidth: 1.5, borderRadius: radius.md },
-  input: { flex: 1, fontSize: 20, fontWeight: '700', paddingHorizontal: spacing.md, paddingVertical: 12 },
-  previewRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', paddingVertical: 10, borderTopWidth: 1 },
+  fareInput: { flex: 1, fontSize: 22, fontWeight: '700', paddingHorizontal: spacing.md, paddingVertical: 12 },
+  presetGrid: { flexDirection: 'row', flexWrap: 'wrap', gap: spacing.sm },
+  presetBtn: {
+    width: '23%',
+    paddingVertical: 11,
+    borderRadius: radius.md,
+    borderWidth: 1.5,
+    alignItems: 'center',
+  },
+  methodOption: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.md,
+    borderWidth: 1.5,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.md,
+    paddingVertical: 12,
+  },
+  symbolCircle: {
+    width: 34,
+    height: 34,
+    borderRadius: 17,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  exampleBox: {
+    borderRadius: radius.md,
+    padding: spacing.md,
+    marginTop: 2,
+  },
+  delayRow: { flexDirection: 'row', gap: 6 },
+  delayPill: {
+    flex: 1,
+    paddingVertical: 11,
+    borderRadius: radius.md,
+    borderWidth: 1.5,
+    alignItems: 'center',
+  },
+  inlineLabel: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  currentLocBtn: { flexDirection: 'row', alignItems: 'center', gap: 4, paddingVertical: 2 },
+  searchInputWrap: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: spacing.sm,
+    borderWidth: 1.5,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.md,
+  },
+  searchInput: { flex: 1, fontSize: 15, paddingVertical: 11 },
+  routeActionsRow: { flexDirection: 'row', gap: spacing.sm },
+  routeActionChip: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+    borderWidth: 1,
+    borderRadius: radius.pill,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+  },
+  selectedRouteCard: {
+    borderRadius: radius.md,
+    padding: spacing.md,
+  },
+  previewRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingVertical: 9,
+    borderTopWidth: 1,
+  },
 });

@@ -122,12 +122,19 @@ export async function runMigrations(): Promise<string[]> {
   const inMem = isUsingInMemoryDb();
 
   const migrationFiles = inMem
-    ? ['001_initial_schema.sql', '003_seed_data.sql', '004_phase2_indexes_and_constraints.sql']
+    ? [
+        '001_initial_schema.sql',
+        '003_seed_data.sql',
+        '004_phase2_indexes_and_constraints.sql',
+        '005_home_fare_location_vehicles.sql',
+      ]
     : [
         '001_initial_schema.sql',
         '002_rls_policies.sql',
         '003_seed_data.sql',
         '004_phase2_indexes_and_constraints.sql',
+        '005_home_fare_location_vehicles.sql',
+        '006_rls_driver_vehicles.sql',
       ];
 
   const applied: string[] = [];
