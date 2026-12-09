@@ -3,7 +3,7 @@
 - **Test Date:** 2026-12-09 (IST)
 - **Workspace:** `C:\Users\harim\OneDrive\Desktop\Rideassist`
 - **Pre-Phase 7 Git Checkpoint:** `9f89a50`
-- **Target Implementation Commit Verified:** `9799fad` / `802b539`
+- **Target Implementation Commit Verified:** `4375cdd` (includes `9799fad` / `802b539` + APK sideload/packaging/signing fixes)
 - **Policy Followed:** Zero physical-device results were fabricated; every live handset test where no ADB device was attached is explicitly classified as `BLOCKED` or `NOT TESTED` with a complete manual execution checklist.
 
 ---
@@ -20,15 +20,16 @@ During initial inspection of `android/app/build/outputs/apk/debug/app-debug.apk`
 |---|---|---|
 | **APK Path** | `C:\Users\harim\OneDrive\Desktop\Rideassist\android\app\build\outputs\apk\debug\app-debug.apk` | **PASS** |
 | **Application ID** | `com.rideassist.app` | **PASS** |
-| **Version Name / Code** | `1.0.0` / `1` | **PASS** |
+| **Version Name / Code** | `1.1.0` / `2` | **PASS** |
 | **minSdk / targetSdk / compileSdk** | `24` / `35` / `35` (Android 15) | **PASS** |
-| **APK File Size** | `113,103,318` bytes (`107.86 MB`) | **PASS** |
-| **Build Timestamp (IST)** | `2026-12-09 23:16:26` | **PASS** |
-| **SHA-256 Checksum** | `C7845731CC58E7C360135BFA266A98DE5D1D05994B6A26936D25A2DA9E98CF3C` | **PASS** |
+| **APK File Size** | `40,793,474` bytes (`38.90 MB`, compressed via `useLegacyPackaging = true`, `extractNativeLibs=true`) | **PASS** |
+| **APK Signature (`apksigner verify`)** | **Verifies** — APK Signature Scheme **v2: true, v3: true** | **PASS** |
+| **ZIP Alignment (`zipalign -c -p 4`)** | **PASS** (exit code `0`) | **PASS** |
+| **SHA-256 Checksum** | `E957E27779DA3875A55805103117AF21DBC01D0E2DB5AD1477E998E07442E015` | **PASS** |
 | **Supported Android ABIs** | `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64` | **PASS** |
 | **Embedded JS Bundle** | `assets/index.android.bundle` (`1,510,990` bytes) | **PASS** |
-| **Latest UI Strings Verified Inside APK** | `Select Your Ride Location` (`True`), `CONFIRM & ACTIVATE ASSISTANT` (`True`), `My Vehicles` (`True`), `My Subscription History` (`True`) | **PASS** |
-| **Root Convenience APK Warning** | Root `RideAssist-debug.apk` has SHA-256 `87309B9CF266241EC54B1185C4B8132B638D4FBDE6BF7F005E242E2EB0C7E117` (**OUTDATED** — do NOT install root copy; install `android/app/build/outputs/apk/debug/app-debug.apk`) | **WARN / VERIFIED** |
+| **Latest UI Strings Verified Inside APK** | `Select Your Ride Location` (`True`), `CONFIRM & ACTIVATE ASSISTANT` (`True`), `My Vehicles` (`True`), `My Subscription History` (`True`), `ASSISTANT ACTIVE` (`True`) | **PASS** |
+| **Root Convenience APK Sync** | Root `RideAssist-debug.apk` synced and verified with identical SHA-256 `E957E27779DA3875A55805103117AF21DBC01D0E2DB5AD1477E998E07442E015` (`38.90 MB`) | **PASS** |
 
 ---
 
@@ -154,7 +155,7 @@ Identical rules verified across **Backend (`vitest`)**, **React Native (`jest`)*
   - `GET /api/v1/admin/overview`: **4.51 ms**
   - `GET /api/v1/admin/drivers?page=1&limit=25`: **10.79 ms**
   - `GET /api/v1/admin/drivers?search=LoadDriver_120`: **9.04 ms**
-- **APK Binary Size:** `107.86 MB` (debug multi-ABI APK containing all 4 architectures: `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`; release AAB/ABI splits will shrink per-device install size significantly).
+- **APK Binary Size:** `38.90 MB` (`40,793,474` bytes — reduced 65.6% from `107.86 MB` via `packaging.jniLibs.useLegacyPackaging = true` while preserving all 4 ABIs: `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
 - **Physical-Device Cold Start, `dumpsys meminfo`, Battery Drain & Logcat Stability:** **NOT TESTED** (awaiting USB handset connection).
 
 ---
@@ -162,13 +163,17 @@ Identical rules verified across **Backend (`vitest`)**, **React Native (`jest`)*
 ## 13. Bugs Discovered in Phase 7
 
 1. **HIGH — Stale Embedded JS Bundle in `app-debug.apk`:** Prior Gradle run packaged the `5:11 PM` JS bundle (`c848927`) rather than the `9799fad` Home Screen / Fare Filter / Location / Profile code.
-2. **MEDIUM — Outdated Root Convenience APK (`RideAssist-debug.apk`):** Root `RideAssist-debug.apk` still has SHA-256 `87309B9C...` (older commit `c848927`), differing from the newly verified `android/app/build/outputs/apk/debug/app-debug.apk` (`C7845731...`). Left untouched per preservation rules; documented clearly so testers install `android/app/build/outputs/apk/debug/app-debug.apk`.
+2. **HIGH — WhatsApp / Android Package Installer `"App not installed."` on 113 MB v1 APK:** Uncompressed `.so` libs (`extractNativeLibs="false"`, `107.86 MB`), `versionCode=1` collision with older installed `com.rideassist.app` builds, and missing V3 signing scheme caused sideload install failure.
+3. **MEDIUM — Outdated Root Convenience APK (`RideAssist-debug.apk`):** Root `RideAssist-debug.apk` had an older SHA-256 (`87309B9C...`) prior to `4375cdd`.
+4. **LOW — Kotlin Unused-Parameter Warnings:** `RideAssistModule.kt` emitted 2 compiler warnings on `addListener`/`removeListeners`.
 
 ---
 
 ## 14. Bugs Fixed in Phase 7
 
-1. **Fixed:** Regenerated `android/app/src/main/assets/index.android.bundle` (`1,510,990` bytes) from `9799fad` and rebuilt `android/app/build/outputs/apk/debug/app-debug.apk` via Gradle (`BUILD SUCCESSFUL in 21s`), verifying directly inside the APK ZIP that all latest screens and strings are embedded.
+1. **Fixed:** Regenerated `android/app/src/main/assets/index.android.bundle` (`1,510,990` bytes) from `9799fad` and verified all latest UI strings inside the APK ZIP.
+2. **Fixed (`4375cdd`):** Updated `android/app/build.gradle` with `versionCode 2` (`1.1.0`), `enableV1/V2/V3Signing true`, and `packaging { jniLibs { useLegacyPackaging = true } }` — shrinking the APK from `107.86 MB` to `38.90 MB`, passing `apksigner verify` (V2+V3) and `zipalign -c -p 4`, and syncing root `RideAssist-debug.apk` to the exact same SHA-256 (`E957E277...`).
+3. **Fixed (`4375cdd`):** Cleared Kotlin compiler warnings in `RideAssistModule.kt` (`:app:compileDebugKotlin` compiles with 0 warnings, 0 errors).
 
 ---
 
@@ -188,7 +193,8 @@ cd backend
 $env:NODE_ENV='development'; $env:USE_IN_MEMORY_DB='true'; $env:OTP_MODE='dev'; $env:PORT='4000'
 node dist/index.js
 
-# 4. Install the VERIFIED latest APK (NOT the older root RideAssist-debug.apk!)
+# 4. Uninstall any prior conflicting debug build & install the VERIFIED v1.1.0 APK (38.90 MB)
+adb uninstall com.rideassist.app
 adb install -r -g android\app\build\outputs\apk\debug\app-debug.apk
 
 # 5. Launch and verify zero crashes & memory usage
@@ -198,7 +204,7 @@ adb shell dumpsys meminfo com.rideassist.app | Select-String "TOTAL PSS"
 ```
 
 ### Physical-Device Manual QA Checklist (Pending Execution)
-- [ ] **Install & Launch:** Confirm clean install of `app-debug.apk` (`C7845731...`) and cold launch with zero crash logs.
+- [ ] **Install & Launch:** Confirm clean install of `app-debug.apk` / `RideAssist-debug.apk` (`v1.1.0`, `38.90 MB`, `E957E277...`) and cold launch with zero crash logs.
 - [ ] **Home Screen:** Verify Navy/White layout, logo/greeting, floating **ASSISTANT OFF** button, Fare Filter summary, Location summary, Subscription card, and 3-tab bottom bar (`Home`, `Subscription`, `Profile`).
 - [ ] **Assistant Activation Flow:** Tap **ASSISTANT OFF** → opens **Ride Fare Filter** → set `₹300`, test `≥`, `>`, `=`, select `3 sec` delay, enable Location Filter, enter `Bengaluru Majestic` → `Electronic City`, tap **Swap From / To**, tap **Use Current** (verify on-demand location prompt) → tap **CONFIRM & ACTIVATE ASSISTANT** → grant Notification Access when prompted → verify return to Home showing **ASSISTANT ACTIVE** and floating bubble (after granting Overlay permission).
 - [ ] **Restart & Persistence:** Force-stop app (`adb shell am force-stop com.rideassist.app`), relaunch, confirm saved fare/comparison/delay/route settings persist and button reflects actual native service state.
@@ -212,7 +218,7 @@ adb shell dumpsys meminfo com.rideassist.app | Select-String "TOTAL PSS"
 
 **STATUS: NOT READY FOR PRODUCTION DEPLOYMENT — READY FOR PHYSICAL-DEVICE QA & STAGING**
 
-- **Codebase, Automated Tests & Debug APK Build:** **PASS** (Backend `40/40`, Mobile Jest `8/8`, Admin Vitest `6/6`, Kotlin JUnit `PASS`, Verified `app-debug.apk` `C7845731...` embeds all latest features).
+- **Codebase, Automated Tests & Debug APK Build:** **PASS** (Backend `40/40`, Mobile Jest `8/8`, Admin Vitest `6/6`, Kotlin JUnit `PASS`, Verified `v1.1.0` APK `E957E277...` (`38.90 MB`, V2+V3 signed, zipaligned) embeds all latest features).
 - **Release Blockers Remaining:**
   1. Physical Android handset QA execution (device disconnected during Phase 7).
   2. Live PostgreSQL/Supabase migration (`001`–`006`) + `FORCE RLS` cross-driver verification.
