@@ -25,10 +25,8 @@ export const ProfileScreen: React.FC = () => {
   const subscription = useAppStore((s) => s.subscription);
   const preferences = useAppStore((s) => s.preferences);
   const logout = useAppStore((s) => s.logout);
-  const deleteAccount = useAppStore((s) => s.deleteAccount);
 
-  const [logoutDialog, setLogoutDialog] = useState(false);
-  const [deleteDialog, setDeleteDialog] = useState(false);
+  const [resetDialog, setResetDialog] = useState(false);
 
   const menuItems: Array<{ icon: IconName; label: string; sub?: string; onPress: () => void }> = [
     {
@@ -85,16 +83,9 @@ export const ProfileScreen: React.FC = () => {
     },
   ];
 
-  const handleConfirmLogout = async () => {
-    setLogoutDialog(false);
+  const handleConfirmReset = async () => {
+    setResetDialog(false);
     await logout();
-    navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
-  };
-
-  const handleConfirmDelete = async () => {
-    setDeleteDialog(false);
-    await deleteAccount();
-    navigation.reset({ index: 0, routes: [{ name: 'Welcome' }] });
   };
 
   return (
@@ -145,36 +136,20 @@ export const ProfileScreen: React.FC = () => {
 
       <View style={{ gap: spacing.sm }}>
         <PrimaryButton
-          label="Log Out"
+          label="Reset Assistant Preferences"
           variant="outline"
-          icon="logout"
-          onPress={() => setLogoutDialog(true)}
-        />
-        <PrimaryButton
-          label="Delete Account"
-          variant="danger"
-          icon="trash"
-          onPress={() => setDeleteDialog(true)}
+          icon="settings"
+          onPress={() => setResetDialog(true)}
         />
       </View>
 
       <ConfirmDialog
-        visible={logoutDialog}
-        title="Log Out of RideAssist?"
-        message="This revokes your current session on the server and stops the Floating Assistant."
-        confirmLabel="Log Out"
-        onConfirm={handleConfirmLogout}
-        onCancel={() => setLogoutDialog(false)}
-      />
-
-      <ConfirmDialog
-        visible={deleteDialog}
-        title="Delete Driver Account?"
-        message="Your driver profile and active sessions will be permanently deactivated and scrubbed. This action cannot be undone."
-        confirmLabel="Delete Permanently"
-        danger
-        onConfirm={handleConfirmDelete}
-        onCancel={() => setDeleteDialog(false)}
+        visible={resetDialog}
+        title="Reset Local Preferences?"
+        message="This stops the Floating Assistant and resets your local fare filter settings to defaults."
+        confirmLabel="Reset"
+        onConfirm={handleConfirmReset}
+        onCancel={() => setResetDialog(false)}
       />
     </ScreenContainer>
   );

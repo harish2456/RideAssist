@@ -46,7 +46,6 @@ export const AppNavigator: React.FC = () => {
   const ingestRideNotification = useAppStore((s) => s.ingestRideNotification);
   const setLatestOpportunity = useAppStore((s) => s.setLatestOpportunity);
   const toggleAssistant = useAppStore((s) => s.toggleAssistant);
-  const user = useAppStore((s) => s.user);
 
   useEffect(() => {
     void bootstrap();
@@ -63,23 +62,19 @@ export const AppNavigator: React.FC = () => {
       if (event.isEligible) {
         setLatestOpportunity(event);
       }
-      if (useAppStore.getState().user) {
-        void ingestRideNotification({
-          platformSlug: event.platformSlug ?? undefined,
-          platformName: event.platformName,
-          packageName: event.packageName,
-          sourceType: 'notification_listener',
-          detectedFareInr: event.detectedFareInr,
-          pickupInfo: event.pickupInfo ?? undefined,
-          dropInfo: event.dropInfo ?? undefined,
-        }).catch(() => undefined);
-      }
+      void ingestRideNotification({
+        platformSlug: event.platformSlug ?? undefined,
+        platformName: event.platformName,
+        packageName: event.packageName,
+        sourceType: 'notification_listener',
+        detectedFareInr: event.detectedFareInr,
+        pickupInfo: event.pickupInfo ?? undefined,
+        dropInfo: event.dropInfo ?? undefined,
+      }).catch(() => undefined);
     });
 
     const unsubToggle = RideAssistNative.subscribeToAssistantToggle(({ active }) => {
-      if (useAppStore.getState().user) {
-        void toggleAssistant(active).catch(() => undefined);
-      }
+      void toggleAssistant(active).catch(() => undefined);
     });
 
     return () => {
@@ -88,26 +83,6 @@ export const AppNavigator: React.FC = () => {
       unsubToggle();
     };
   }, [ingestRideNotification, refreshPermissions, setLatestOpportunity, toggleAssistant]);
-
-  // Reactive redirect to Login if an authenticated session expires mid-use
-  useEffect(() => {
-    if (!user && navigationRef.isReady()) {
-      const currentRoute = navigationRef.getCurrentRoute()?.name;
-      const publicRoutes = new Set([
-        'Splash',
-        'Welcome',
-        'Onboarding',
-        'Login',
-        'Register',
-        'OtpVerification',
-        'PrivacyPolicy',
-        'TermsConditions',
-      ]);
-      if (currentRoute && !publicRoutes.has(currentRoute)) {
-        navigationRef.reset({ index: 0, routes: [{ name: 'Login' }] });
-      }
-    }
-  }, [user]);
 
   const navTheme = isDark
     ? {
@@ -135,7 +110,7 @@ export const AppNavigator: React.FC = () => {
 
   return (
     <NavigationContainer ref={navigationRef} theme={navTheme}>
-      <Stack.Navigator initialRouteName="Splash" screenOptions={{ headerShown: false }}>
+      <Stack.Navigator initialRouteName="MainTabs" screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Splash" component={SplashScreen} />
         <Stack.Screen name="Welcome" component={WelcomeScreen} />
         <Stack.Screen name="Onboarding" component={OnboardingScreen} />

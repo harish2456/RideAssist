@@ -24,7 +24,7 @@ import {
 } from '../types';
 
 const DEFAULT_PREFERENCES: RidePreferences = {
-  minimumFareInr: 200,
+  minimumFareInr: 300,
   assistantActive: false,
   floatingOverlayEnabled: false,
   soundAlertsEnabled: true,
@@ -42,6 +42,130 @@ const DEFAULT_PERMISSIONS: AndroidPermissionStatus = {
   floatingServiceRunning: false,
   entitlementValid: false,
 };
+
+const DEFAULT_DIRECT_USER: AuthUser = {
+  id: 'local-driver',
+  phoneNumber: '',
+  email: null,
+  role: 'driver',
+  isPhoneVerified: true,
+  profileCompleted: true,
+  profile: {
+    fullName: 'RideAssist Driver',
+    city: 'India',
+    vehicleType: 'auto',
+    vehicleNumber: null,
+  },
+};
+
+const DEFAULT_PLATFORMS: SupportedPlatform[] = [
+  {
+    platformId: 'uber',
+    slug: 'uber',
+    name: 'Uber Driver',
+    androidPackageName: 'com.ubercab.driver',
+    integrationMode: 'notification_listener',
+    notificationFormatVerified: false,
+    integrationDisclosure:
+      'Independent notification-listener companion. No unauthorized API integration or automatic ride acceptance.',
+    brandColor: '#111827',
+    isEnabled: true,
+    notificationPermissionGranted: false,
+    connectionStatus: 'not_connected',
+    lastEventAt: null,
+  },
+  {
+    platformId: 'rapido',
+    slug: 'rapido',
+    name: 'Rapido Captain',
+    androidPackageName: 'com.rapido.rider',
+    integrationMode: 'notification_listener',
+    notificationFormatVerified: false,
+    integrationDisclosure:
+      'Independent notification-listener companion. Driver manually confirms rides in Rapido.',
+    brandColor: '#F59E0B',
+    isEnabled: true,
+    notificationPermissionGranted: false,
+    connectionStatus: 'not_connected',
+    lastEventAt: null,
+  },
+  {
+    platformId: 'namma_yatri',
+    slug: 'namma_yatri',
+    name: 'Namma Yatri Driver',
+    androidPackageName: 'in.juspay.nammayatripartner',
+    integrationMode: 'notification_listener',
+    notificationFormatVerified: false,
+    integrationDisclosure:
+      'Independent notification-listener companion. Driver manually confirms rides in Namma Yatri.',
+    brandColor: '#10B981',
+    isEnabled: true,
+    notificationPermissionGranted: false,
+    connectionStatus: 'not_connected',
+    lastEventAt: null,
+  },
+  {
+    platformId: 'ola',
+    slug: 'ola',
+    name: 'Ola Driver',
+    androidPackageName: 'com.olacabs.oladriver',
+    integrationMode: 'notification_listener',
+    notificationFormatVerified: false,
+    integrationDisclosure:
+      'Independent notification-listener companion. Driver manually confirms rides in Ola.',
+    brandColor: '#84CC16',
+    isEnabled: false,
+    notificationPermissionGranted: false,
+    connectionStatus: 'disabled',
+    lastEventAt: null,
+  },
+  {
+    platformId: 'indrive',
+    slug: 'indrive',
+    name: 'inDrive Driver',
+    androidPackageName: 'sinet.startup.inDriver',
+    integrationMode: 'notification_listener',
+    notificationFormatVerified: false,
+    integrationDisclosure:
+      'Independent notification-listener companion. Driver manually confirms rides in inDrive.',
+    brandColor: '#22C55E',
+    isEnabled: false,
+    notificationPermissionGranted: false,
+    connectionStatus: 'disabled',
+    lastEventAt: null,
+  },
+];
+
+function buildDirectCompanionSubscription(): UserSubscription {
+  const now = Date.now();
+  const expiresMs = now + 24 * 3600 * 1000;
+  return {
+    subscriptionId: 'direct-trial',
+    planCode: 'free_trial_24h',
+    planName: '24-Hour Free Trial',
+    billingCycle: 'trial',
+    status: 'trial',
+    hasAccess: true,
+    isTrial: true,
+    startsAt: new Date(now).toISOString(),
+    expiresAt: new Date(expiresMs).toISOString(),
+    remainingSeconds: 24 * 3600,
+    entitlement: {
+      version: 1,
+      userId: 'local-driver',
+      subscriptionId: 'direct-trial',
+      planCode: 'free_trial_24h',
+      status: 'trial',
+      hasAccess: true,
+      issuedAtMs: now,
+      serverNowMs: now,
+      expiresAtMs: expiresMs,
+      remainingSeconds: 24 * 3600,
+      maxOfflineGraceSeconds: 7200,
+      signature: 'direct_companion_session',
+    },
+  };
+}
 
 interface AppStoreState {
   bootstrapping: boolean;
@@ -79,7 +203,9 @@ interface AppStoreState {
   toggleFloatingOverlay: (enable: boolean) => Promise<{ ok: boolean; error?: string; code?: string }>;
   updatePreferences: (updates: Partial<RidePreferences>) => Promise<void>;
   togglePlatform: (platformId: string, isEnabled: boolean) => Promise<void>;
-  ingestRideNotification: (payload: Parameters<typeof rideAssistApi.ingestRideNotification>[0]) => Promise<RideOpportunityEvent>;
+  ingestRideNotification: (
+    payload: Parameters<typeof rideAssistApi.ingestRideNotification>[0]
+  ) => Promise<RideOpportunityEvent>;
   markActivityStatus: (
     activityId: string,
     status: 'opened_in_app' | 'driver_marked_completed' | 'driver_dismissed'
@@ -112,12 +238,12 @@ async function pushNativeSync(
 
 export const useAppStore = create<AppStoreState>((set, get) => ({
   bootstrapping: true,
-  onboardingCompleted: false,
-  user: null,
-  subscription: null,
+  onboardingCompleted: true,
+  user: DEFAULT_DIRECT_USER,
+  subscription: buildDirectCompanionSubscription(),
   subscriptionPlans: [],
   preferences: DEFAULT_PREFERENCES,
-  platforms: [],
+  platforms: DEFAULT_PLATFORMS,
   recentActivity: [],
   analytics: null,
   paymentHistory: [],
@@ -132,24 +258,46 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       get().resetSessionLocally();
     });
     try {
-      const [{ hasSession }, onboardFlag, perms] = await Promise.all([
+      const [{ hasSession }, perms] = await Promise.all([
         initializeApiClient(),
-        AsyncStorage.getItem(UI_PREF_KEYS.ONBOARDING_DONE),
         RideAssistNative.getPermissionStatus(),
       ]);
+
+      const syncedPlatforms = get().platforms.map((p) => ({
+        ...p,
+        notificationPermissionGranted: perms.notificationListenerGranted,
+        connectionStatus: !p.isEnabled
+          ? ('disabled' as const)
+          : perms.notificationListenerGranted
+            ? ('notification_ready' as const)
+            : ('not_connected' as const),
+      }));
+
       set({
-        onboardingCompleted: onboardFlag === 'true',
+        onboardingCompleted: true,
         androidPermissions: perms,
+        platforms: syncedPlatforms,
       });
 
       await get().loadPlans().catch(() => undefined);
 
       if (hasSession) {
         await get().refreshAll();
+      } else {
+        const directSub = get().subscription ?? buildDirectCompanionSubscription();
+        set({
+          user: get().user ?? DEFAULT_DIRECT_USER,
+          subscription: directSub,
+        });
+        await pushNativeSync(get().preferences, syncedPlatforms, directSub);
       }
     } catch {
-      await setAuthTokens(null, null);
-      set({ user: null, subscription: null });
+      const directSub = buildDirectCompanionSubscription();
+      set({
+        user: DEFAULT_DIRECT_USER,
+        subscription: directSub,
+        platforms: DEFAULT_PLATFORMS,
+      });
     } finally {
       set({ bootstrapping: false });
     }
@@ -167,7 +315,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   refreshSubscription: async () => {
-    if (!hasAuthToken()) return null;
+    if (!hasAuthToken()) {
+      const directSub = get().subscription ?? buildDirectCompanionSubscription();
+      set({ subscription: directSub });
+      await RideAssistNative.syncEntitlementLease(directSub.entitlement ?? null).catch(() => undefined);
+      return directSub;
+    }
     try {
       const sub = await rideAssistApi.getCurrentSubscription();
       set({ subscription: sub });
@@ -180,7 +333,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
   refreshPermissions: async () => {
     const perms = await RideAssistNative.getPermissionStatus();
-    set({ androidPermissions: perms });
+    const updatedPlatforms = get().platforms.map((p) => ({
+      ...p,
+      notificationPermissionGranted: perms.notificationListenerGranted,
+      connectionStatus: !p.isEnabled
+        ? ('disabled' as const)
+        : perms.notificationListenerGranted
+          ? ('notification_ready' as const)
+          : ('not_connected' as const),
+    }));
+    set({ androidPermissions: perms, platforms: updatedPlatforms });
     return perms;
   },
 
@@ -202,7 +364,11 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   refreshAll: async () => {
-    if (!hasAuthToken()) return;
+    if (!hasAuthToken()) {
+      await get().refreshPermissions();
+      await pushNativeSync(get().preferences, get().platforms, get().subscription);
+      return;
+    }
     set({ loadingData: true, dataError: null });
     try {
       const [me, sub, prefs, plats, perms] = await Promise.all([
@@ -224,7 +390,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       await pushNativeSync(prefs, plats, sub);
 
-      // Premium endpoints are fetched only when backend confirms active access (fail-closed)
       if (sub.hasAccess) {
         const [actRes, stats] = await Promise.all([
           rideAssistApi.getRideActivity({ page: 1, limit: 50 }),
@@ -247,6 +412,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   updateMinimumFare: async (amountInr) => {
+    const nextPrefs = { ...get().preferences, minimumFareInr: amountInr };
+    if (!hasAuthToken()) {
+      set({ preferences: nextPrefs });
+      await pushNativeSync(nextPrefs, get().platforms, get().subscription);
+      return;
+    }
     const updated = await rideAssistApi.updatePreferences({ minimumFareInr: amountInr });
     set({ preferences: updated });
     await pushNativeSync(updated, get().platforms, get().subscription);
@@ -255,7 +426,6 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   toggleAssistant: async (nextActive) => {
     try {
       if (nextActive) {
-        // Verify authoritative backend subscription before enabling
         const latestSub = await get().refreshSubscription();
         if (!latestSub?.hasAccess) {
           return {
@@ -266,7 +436,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
       }
 
-      const updated = await rideAssistApi.updatePreferences({ assistantActive: nextActive });
+      const updated = hasAuthToken()
+        ? await rideAssistApi.updatePreferences({ assistantActive: nextActive })
+        : { ...get().preferences, assistantActive: nextActive };
+
       set({ preferences: updated });
       await pushNativeSync(updated, get().platforms, get().subscription);
 
@@ -313,7 +486,10 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         }
       }
 
-      const updated = await rideAssistApi.updatePreferences({ floatingOverlayEnabled: enable });
+      const updated = hasAuthToken()
+        ? await rideAssistApi.updatePreferences({ floatingOverlayEnabled: enable })
+        : { ...get().preferences, floatingOverlayEnabled: enable };
+
       set({ preferences: updated });
       await pushNativeSync(updated, get().platforms, get().subscription);
 
@@ -337,13 +513,35 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   updatePreferences: async (updates) => {
-    const updated = await rideAssistApi.updatePreferences(updates);
+    const updated = hasAuthToken()
+      ? await rideAssistApi.updatePreferences(updates)
+      : { ...get().preferences, ...updates };
     set({ preferences: updated });
     await pushNativeSync(updated, get().platforms, get().subscription);
   },
 
   togglePlatform: async (platformId, isEnabled) => {
     const perms = await RideAssistNative.getPermissionStatus();
+    if (!hasAuthToken()) {
+      const updated = get().platforms.map((p) =>
+        p.platformId === platformId
+          ? {
+              ...p,
+              isEnabled,
+              notificationPermissionGranted: perms.notificationListenerGranted,
+              connectionStatus: !isEnabled
+                ? ('disabled' as const)
+                : perms.notificationListenerGranted
+                  ? ('notification_ready' as const)
+                  : ('not_connected' as const),
+            }
+          : p
+      );
+      set({ platforms: updated });
+      await pushNativeSync(get().preferences, updated, get().subscription);
+      return;
+    }
+
     const updated = await rideAssistApi.updatePlatformPreference(platformId, {
       isEnabled,
       notificationPermissionGranted: perms.notificationListenerGranted,
@@ -353,6 +551,45 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   ingestRideNotification: async (payload) => {
+    if (!hasAuthToken()) {
+      const minFare = get().preferences.minimumFareInr;
+      const fare = payload.detectedFareInr ?? 0;
+      const eligible = fare >= minFare;
+      const nowIso = new Date().toISOString();
+      const localEvent: RideOpportunityEvent = {
+        accepted: true,
+        duplicate: false,
+        platformSlug: payload.platformSlug ?? null,
+        platformName: payload.platformName ?? 'Ride App',
+        packageName: payload.packageName,
+        detectedFareInr: fare,
+        appliedMinimumFareInr: minFare,
+        isEligible: eligible,
+        shouldAlertDriver: eligible,
+        pickupInfo: payload.pickupInfo ?? null,
+        dropInfo: payload.dropInfo ?? null,
+        receivedAt: nowIso,
+      };
+      const localActivity: RideActivityItem = {
+        id: `local_${Date.now()}`,
+        platformName: localEvent.platformName,
+        fareInr: fare,
+        status: eligible ? 'eligible_alerted' : 'filtered_below_min',
+        pickupInfo: payload.pickupInfo ?? null,
+        dropInfo: payload.dropInfo ?? null,
+        estimatedDistanceKm: payload.estimatedDistanceKm ?? null,
+        estimatedDurationMin: payload.estimatedDurationMin ?? null,
+        earningsVerified: false,
+        activityDateIst: nowIso.slice(0, 10),
+        createdAt: nowIso,
+      };
+      set({
+        latestEligibleOpportunity: eligible ? localEvent : get().latestEligibleOpportunity,
+        recentActivity: [localActivity, ...get().recentActivity].slice(0, 50),
+      });
+      return localEvent;
+    }
+
     const result = await rideAssistApi.ingestRideNotification(payload);
     if (result.shouldAlertDriver) {
       set({ latestEligibleOpportunity: result });
@@ -362,6 +599,16 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   markActivityStatus: async (activityId, status) => {
+    if (!hasAuthToken()) {
+      set({
+        recentActivity: get().recentActivity.map((item) =>
+          item.id === activityId
+            ? { ...item, status, earningsVerified: status === 'driver_marked_completed' }
+            : item
+        ),
+      });
+      return;
+    }
     await rideAssistApi.updateRideActivityStatus(activityId, status);
     await get().refreshAll();
   },
@@ -374,7 +621,7 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         await rideAssistApi.logout(false);
       }
     } catch {
-      // Proceed with local wipe even if network unreachable
+      // Proceed with local reset even if network unreachable
     }
     if (RideAssistNative.isAvailable()) {
       await Promise.all([
@@ -387,7 +634,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   deleteAccount: async () => {
-    await rideAssistApi.deleteAccount();
+    if (hasAuthToken()) {
+      await rideAssistApi.deleteAccount();
+    }
     if (RideAssistNative.isAvailable()) {
       await Promise.all([
         RideAssistNative.stopFloatingAssistant().catch(() => undefined),
@@ -399,11 +648,12 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   },
 
   resetSessionLocally: () => {
+    const directSub = buildDirectCompanionSubscription();
     set({
-      user: null,
-      subscription: null,
+      user: DEFAULT_DIRECT_USER,
+      subscription: directSub,
       preferences: DEFAULT_PREFERENCES,
-      platforms: [],
+      platforms: DEFAULT_PLATFORMS,
       recentActivity: [],
       analytics: null,
       paymentHistory: [],
