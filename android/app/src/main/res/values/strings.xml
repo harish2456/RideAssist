@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">RideAssist</string>
+    <string name="notification_listener_label">RideAssist Companion Fare Filter</string>
+</resources>

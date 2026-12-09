@@ -1,0 +1,236 @@
+export type ThemeMode = 'light' | 'dark' | 'system';
+
+export type VehicleType =
+  | 'auto'
+  | 'bike'
+  | 'cab_mini'
+  | 'cab_sedan'
+  | 'cab_suv'
+  | 'ev'
+  | 'other';
+
+export type SubscriptionStatus =
+  | 'trial'
+  | 'active'
+  | 'expired'
+  | 'cancelled'
+  | 'refunded'
+  | 'pending_payment';
+
+export type RideActivityStatus =
+  | 'eligible_alerted'
+  | 'filtered_below_min'
+  | 'opened_in_app'
+  | 'driver_marked_completed'
+  | 'driver_dismissed';
+
+export interface DriverProfile {
+  fullName: string;
+  city: string;
+  vehicleType: VehicleType;
+  vehicleNumber: string | null;
+  preferredLanguage?: string;
+}
+
+export interface SignedEntitlementLease {
+  version: 1;
+  userId: string;
+  subscriptionId: string | null;
+  planCode: string;
+  status: SubscriptionStatus;
+  hasAccess: boolean;
+  issuedAtMs: number;
+  serverNowMs: number;
+  expiresAtMs: number;
+  remainingSeconds: number;
+  maxOfflineGraceSeconds: number;
+  signature: string;
+}
+
+export interface UserSubscription {
+  subscriptionId: string | null;
+  planCode: string;
+  planName: string;
+  billingCycle?: 'trial' | 'monthly' | 'yearly';
+  status: SubscriptionStatus;
+  hasAccess: boolean;
+  isTrial?: boolean;
+  startsAt: string | null;
+  expiresAt: string | null;
+  remainingSeconds: number;
+  autoRenew?: boolean;
+  cancelledAt?: string | null;
+  revokedReason?: string | null;
+  verifiedByBackendAt?: string;
+  entitlement?: SignedEntitlementLease;
+}
+
+export interface AuthUser {
+  id: string;
+  phoneNumber: string;
+  email: string | null;
+  role: 'driver' | 'admin' | 'super_admin';
+  isPhoneVerified: boolean;
+  profileCompleted: boolean;
+  profile: DriverProfile | null;
+  createdAt?: string;
+}
+
+export interface RidePreferences {
+  minimumFareInr: number;
+  assistantActive: boolean;
+  floatingOverlayEnabled: boolean;
+  soundAlertsEnabled: boolean;
+  vibrationAlertsEnabled: boolean;
+  quietHoursEnabled: boolean;
+  quietHoursStart: string | null;
+  quietHoursEnd: string | null;
+  themeMode: ThemeMode;
+  updatedAt?: string;
+}
+
+export interface SupportedPlatform {
+  platformId: string;
+  slug: string;
+  name: string;
+  androidPackageName: string;
+  integrationMode: 'notification_listener' | 'official_api' | 'manual_companion';
+  notificationFormatVerified: boolean;
+  integrationDisclosure: string;
+  brandColor: string;
+  isEnabled: boolean;
+  notificationPermissionGranted: boolean;
+  connectionStatus: 'not_connected' | 'notification_ready' | 'authorized_api' | 'disabled';
+  lastEventAt: string | null;
+}
+
+export interface RideOpportunityEvent {
+  accepted?: boolean;
+  duplicate?: boolean;
+  notificationId?: string;
+  activityId?: string;
+  platformSlug?: string | null;
+  platformName: string;
+  packageName?: string;
+  notificationFormatVerified?: boolean;
+  detectedFareInr: number;
+  appliedMinimumFareInr: number;
+  isEligible: boolean;
+  shouldAlertDriver?: boolean;
+  pickupInfo?: string | null;
+  dropInfo?: string | null;
+  estimatedDistanceKm?: number | null;
+  estimatedDurationMin?: number | null;
+  receivedAt: string;
+}
+
+export interface RideActivityItem {
+  id: string;
+  platformName: string;
+  fareInr: number;
+  status: RideActivityStatus;
+  pickupInfo: string | null;
+  dropInfo: string | null;
+  estimatedDistanceKm: number | null;
+  estimatedDurationMin: number | null;
+  earningsVerified: boolean;
+  activityDateIst: string;
+  createdAt: string;
+}
+
+export interface AnalyticsBucket {
+  totalOpportunities: number;
+  eligibleCount: number;
+  filteredOutCount: number;
+  openedInAppCount: number;
+  completedConfirmedCount: number;
+  verifiedEarningsInr: number | null;
+  earningsDataAvailable: boolean;
+  avgEligibleFareInr: number;
+}
+
+export interface DriverAnalytics {
+  timezone: string;
+  todayDateIst: string;
+  daily: AnalyticsBucket;
+  weekly: AnalyticsBucket;
+  monthly: AnalyticsBucket;
+  platformBreakdown: Array<{
+    platformName: string;
+    total: number;
+    eligible: number;
+    avgFareInr: number;
+  }>;
+  earningsDisclaimer: string;
+}
+
+export interface SubscriptionPlan {
+  id: string;
+  code: 'free_trial_24h' | 'monthly_199' | 'yearly_1999';
+  name: string;
+  description: string;
+  billingCycle: 'trial' | 'monthly' | 'yearly';
+  priceInr: number;
+  pricePaise: number;
+  durationHours: number;
+  features: string[];
+}
+
+export interface RazorpayOrderData {
+  transactionId: string;
+  razorpayKeyId: string;
+  orderId: string;
+  amountPaise: number;
+  amountInr: number;
+  currency: string;
+  planCode: 'monthly_199' | 'yearly_1999';
+  planName: string;
+  idempotentReplay?: boolean;
+}
+
+export interface RazorpaySdkPaymentResult {
+  razorpayOrderId: string;
+  razorpayPaymentId: string;
+  razorpaySignature: string;
+}
+
+export interface PaymentHistoryItem {
+  id: string;
+  orderId: string;
+  paymentId: string | null;
+  amountPaise: number;
+  amountInr: number;
+  refundedAmountPaise: number;
+  refundedAmountInr: number;
+  currency: string;
+  status: 'created' | 'authorized' | 'captured' | 'failed' | 'refunded' | 'partially_refunded';
+  refundStatus: 'none' | 'pending' | 'processed' | 'failed';
+  refundId: string | null;
+  failureReason: string | null;
+  verifiedServerSide: boolean;
+  webhookVerified: boolean;
+  planName: string;
+  planCode: string;
+  paidAt: string | null;
+  createdAt: string;
+}
+
+export interface SupportTicket {
+  id: string;
+  category: 'billing' | 'permissions' | 'platforms' | 'bug_report' | 'account' | 'general';
+  subject: string;
+  description: string;
+  status: 'open' | 'in_progress' | 'resolved' | 'closed';
+  priority: 'low' | 'normal' | 'high' | 'urgent';
+  adminResponse?: string | null;
+  resolvedAt?: string | null;
+  createdAt: string;
+}
+
+export interface AndroidPermissionStatus {
+  overlayPermissionGranted: boolean;
+  notificationListenerGranted: boolean;
+  postNotificationsGranted: boolean;
+  floatingServiceRunning: boolean;
+  entitlementValid: boolean;
+}

@@ -1,0 +1,236 @@
+import { NativeEventEmitter, NativeModules, Platform } from 'react-native';
+import {
+  AndroidPermissionStatus,
+  RazorpaySdkPaymentResult,
+  RideOpportunityEvent,
+  SignedEntitlementLease,
+} from '../types';
+
+interface RideAssistNativeModuleSpec {
+  getAppConfig(): Promise<{ apiBaseUrl: string; appEnv: string }>;
+  getPermissionStatus(): Promise<AndroidPermissionStatus>;
+  requestOverlayPermission(): Promise<boolean>;
+  openNotificationListenerSettings(): Promise<boolean>;
+  requestPostNotificationsPermission(): Promise<boolean>;
+  syncAssistantConfig(config: {
+    minimumFareInr: number;
+    assistantActive: boolean;
+    floatingOverlayEnabled: boolean;
+    enabledPackages: string[];
+    soundAlertsEnabled: boolean;
+    vibrationAlertsEnabled: boolean;
+  }): Promise<boolean>;
+  syncEntitlementLease(lease: {
+    hasAccess: boolean;
+    remainingSeconds: number;
+    maxOfflineGraceSeconds: number;
+    planCode: string;
+    status: string;
+  }): Promise<boolean>;
+  clearEntitlementLease(): Promise<boolean>;
+  startFloatingAssistant(): Promise<boolean>;
+  stopFloatingAssistant(): Promise<boolean>;
+  openRideApp(packageName: string): Promise<boolean>;
+  triggerLocalAlertPreview(payload: {
+    platformName: string;
+    packageName: string;
+    fareInr: number;
+    pickupInfo: string;
+    dropInfo: string;
+  }): Promise<boolean>;
+  openRazorpayCheckout(options: {
+    keyId: string;
+    orderId: string;
+    amountPaise: number;
+    currency: string;
+    planName: string;
+    driverName: string;
+    driverPhone: string;
+    driverEmail: string;
+  }): Promise<RazorpaySdkPaymentResult>;
+  consumePendingPaymentResult(): Promise<RazorpaySdkPaymentResult | null>;
+  clearPendingPaymentResult(): Promise<boolean>;
+  saveSecureItem(key: string, value: string): Promise<boolean>;
+  getSecureItem(key: string): Promise<string | null>;
+  removeSecureItem(key: string): Promise<boolean>;
+  clearSecureVault(): Promise<boolean>;
+  addListener?(eventName: string): void;
+  removeListeners?(count: number): void;
+}
+
+const nativeModule: RideAssistNativeModuleSpec | undefined =
+  Platform.OS === 'android' ? NativeModules.RideAssistModule : undefined;
+
+const emitter = nativeModule ? new NativeEventEmitter(NativeModules.RideAssistModule) : null;
+
+export const RideAssistNative = {
+  isAvailable(): boolean {
+    return Platform.OS === 'android' && Boolean(nativeModule);
+  },
+
+  async getAppConfig(): Promise<{ apiBaseUrl: string; appEnv: string } | null> {
+    if (!nativeModule) return null;
+    try {
+      return await nativeModule.getAppConfig();
+    } catch {
+      return null;
+    }
+  },
+
+  async getPermissionStatus(): Promise<AndroidPermissionStatus> {
+    if (!nativeModule) {
+      return {
+        overlayPermissionGranted: false,
+        notificationListenerGranted: false,
+        postNotificationsGranted: false,
+        floatingServiceRunning: false,
+        entitlementValid: false,
+      };
+    }
+    try {
+      return await nativeModule.getPermissionStatus();
+    } catch {
+      return {
+        overlayPermissionGranted: false,
+        notificationListenerGranted: false,
+        postNotificationsGranted: false,
+        floatingServiceRunning: false,
+        entitlementValid: false,
+      };
+    }
+  },
+
+  async requestOverlayPermission(): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.requestOverlayPermission();
+  },
+
+  async openNotificationListenerSettings(): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.openNotificationListenerSettings();
+  },
+
+  async requestPostNotificationsPermission(): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.requestPostNotificationsPermission();
+  },
+
+  async syncAssistantConfig(config: {
+    minimumFareInr: number;
+    assistantActive: boolean;
+    floatingOverlayEnabled: boolean;
+    enabledPackages: string[];
+    soundAlertsEnabled: boolean;
+    vibrationAlertsEnabled: boolean;
+  }): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.syncAssistantConfig(config);
+  },
+
+  async syncEntitlementLease(lease: SignedEntitlementLease | null): Promise<boolean> {
+    if (!nativeModule) return false;
+    if (!lease || !lease.hasAccess) {
+      return nativeModule.clearEntitlementLease();
+    }
+    return nativeModule.syncEntitlementLease({
+      hasAccess: lease.hasAccess,
+      remainingSeconds: lease.remainingSeconds,
+      maxOfflineGraceSeconds: lease.maxOfflineGraceSeconds,
+      planCode: lease.planCode,
+      status: lease.status,
+    });
+  },
+
+  async clearEntitlementLease(): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.clearEntitlementLease();
+  },
+
+  async startFloatingAssistant(): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.startFloatingAssistant();
+  },
+
+  async stopFloatingAssistant(): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.stopFloatingAssistant();
+  },
+
+  async openRideApp(packageName: string): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.openRideApp(packageName);
+  },
+
+  async triggerLocalAlertPreview(payload: {
+    platformName: string;
+    packageName: string;
+    fareInr: number;
+    pickupInfo: string;
+    dropInfo: string;
+  }): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.triggerLocalAlertPreview(payload);
+  },
+
+  async openRazorpayCheckout(options: {
+    keyId: string;
+    orderId: string;
+    amountPaise: number;
+    currency: string;
+    planName: string;
+    driverName: string;
+    driverPhone: string;
+    driverEmail: string;
+  }): Promise<RazorpaySdkPaymentResult> {
+    if (!nativeModule) {
+      throw new Error('Official Razorpay Android Checkout requires an Android device or emulator.');
+    }
+    return nativeModule.openRazorpayCheckout(options);
+  },
+
+  async consumePendingPaymentResult(): Promise<RazorpaySdkPaymentResult | null> {
+    if (!nativeModule) return null;
+    try {
+      return await nativeModule.consumePendingPaymentResult();
+    } catch {
+      return null;
+    }
+  },
+
+  async clearPendingPaymentResult(): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.clearPendingPaymentResult();
+  },
+
+  async saveSecureItem(key: string, value: string): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.saveSecureItem(key, value);
+  },
+
+  async getSecureItem(key: string): Promise<string | null> {
+    if (!nativeModule) return null;
+    return nativeModule.getSecureItem(key);
+  },
+
+  async removeSecureItem(key: string): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.removeSecureItem(key);
+  },
+
+  async clearSecureVault(): Promise<boolean> {
+    if (!nativeModule) return false;
+    return nativeModule.clearSecureVault();
+  },
+
+  subscribeToRideNotifications(cb: (event: RideOpportunityEvent) => void): () => void {
+    if (!emitter) return () => undefined;
+    const sub = emitter.addListener('RideAssistNotificationDetected', cb);
+    return () => sub.remove();
+  },
+
+  subscribeToAssistantToggle(cb: (payload: { active: boolean }) => void): () => void {
+    if (!emitter) return () => undefined;
+    const sub = emitter.addListener('RideAssistOverlayToggled', cb);
+    return () => sub.remove();
+  },
+};

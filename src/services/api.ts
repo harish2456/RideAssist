@@ -1,0 +1,395 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { DEFAULT_API_BASE_URL, UI_PREF_KEYS } from '../constants/config';
+import { RideAssistNative } from '../android/RideAssistNative';
+import { SecureTokenVault } from '../storage/secureVault';
+import {
+  AuthUser,
+  DriverAnalytics,
+  DriverProfile,
+  PaymentHistoryItem,
+  RazorpayOrderData,
+  RideActivityItem,
+  RideOpportunityEvent,
+  RidePreferences,
+  SubscriptionPlan,
+  SupportTicket,
+  SupportedPlatform,
+  UserSubscription,
+} from '../types';
+
+export class ApiError extends Error {
+  status: number;
+  code: string;
+
+  constructor(message: string, status: number, code: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+let cachedBaseUrl = DEFAULT_API_BASE_URL;
+let cachedAccessToken: string | null = null;
+let cachedRefreshToken: string | null = null;
+let inFlightRefresh: Promise<boolean> | null = null;
+let sessionExpiredListener: (() => void) | null = null;
+
+export function setSessionExpiredListener(listener: (() => void) | null): void {
+  sessionExpiredListener = listener;
+}
+
+export async function initializeApiClient(): Promise<{ hasSession: boolean }> {
+  const [nativeConfig, savedUrl, tokens] = await Promise.all([
+    RideAssistNative.getAppConfig(),
+    AsyncStorage.getItem(UI_PREF_KEYS.API_BASE_URL),
+    SecureTokenVault.loadTokens(),
+  ]);
+
+  if (savedUrl) {
+    cachedBaseUrl = savedUrl.replace(/\/+$/, '');
+  } else if (nativeConfig?.apiBaseUrl) {
+    cachedBaseUrl = nativeConfig.apiBaseUrl.replace(/\/+$/, '');
+  }
+
+  cachedAccessToken = tokens.accessToken;
+  cachedRefreshToken = tokens.refreshToken;
+  return { hasSession: Boolean(cachedAccessToken || cachedRefreshToken) };
+}
+
+export async function setApiBaseUrl(url: string): Promise<void> {
+  cachedBaseUrl = url.replace(/\/+$/, '');
+  await AsyncStorage.setItem(UI_PREF_KEYS.API_BASE_URL, cachedBaseUrl);
+}
+
+export function getApiBaseUrl(): string {
+  return cachedBaseUrl;
+}
+
+export async function setAuthTokens(
+  accessToken: string | null,
+  refreshToken: string | null
+): Promise<void> {
+  cachedAccessToken = accessToken;
+  cachedRefreshToken = refreshToken;
+  if (accessToken && refreshToken) {
+    await SecureTokenVault.saveTokens(accessToken, refreshToken);
+  } else {
+    await SecureTokenVault.clearTokens();
+  }
+}
+
+export function hasAuthToken(): boolean {
+  return Boolean(cachedAccessToken);
+}
+
+async function refreshAccessTokenSingleFlight(): Promise<boolean> {
+  if (!cachedRefreshToken) return false;
+  if (inFlightRefresh) {
+    return inFlightRefresh;
+  }
+
+  const refreshToken = cachedRefreshToken;
+  inFlightRefresh = (async () => {
+    try {
+      const res = await fetch(`${cachedBaseUrl}/auth/refresh`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Accept: 'application/json' },
+        body: JSON.stringify({ refreshToken }),
+      });
+      if (!res.ok) {
+        await setAuthTokens(null, null);
+        sessionExpiredListener?.();
+        return false;
+      }
+      const json = (await res.json()) as {
+        success?: boolean;
+        data?: { accessToken: string; refreshToken: string };
+      };
+      if (json.success && json.data?.accessToken && json.data?.refreshToken) {
+        await setAuthTokens(json.data.accessToken, json.data.refreshToken);
+        return true;
+      }
+      await setAuthTokens(null, null);
+      sessionExpiredListener?.();
+      return false;
+    } catch {
+      return false;
+    } finally {
+      inFlightRefresh = null;
+    }
+  })();
+
+  return inFlightRefresh;
+}
+
+async function request<T>(
+  path: string,
+  options: { method?: string; body?: unknown; auth?: boolean } = {},
+  retried = false
+): Promise<T> {
+  const headers: Record<string, string> = {
+    'Content-Type': 'application/json',
+    Accept: 'application/json',
+  };
+
+  if (options.auth !== false && cachedAccessToken) {
+    headers.Authorization = `Bearer ${cachedAccessToken}`;
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(`${cachedBaseUrl}${path}`, {
+      method: options.method ?? 'GET',
+      headers,
+      body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
+    });
+  } catch {
+    throw new ApiError(
+      'Unable to reach RideAssist server. Check your internet connection or API URL in Settings.',
+      0,
+      'NETWORK_ERROR'
+    );
+  }
+
+  if (response.status === 401 && options.auth !== false && !retried) {
+    const refreshed = await refreshAccessTokenSingleFlight();
+    if (refreshed) {
+      return request<T>(path, options, true);
+    }
+  }
+
+  const text = await response.text();
+  let parsed: { success?: boolean; data?: T; error?: { code?: string; message?: string } } = {};
+  try {
+    parsed = text ? (JSON.parse(text) as typeof parsed) : {};
+  } catch {
+    throw new ApiError('Unexpected response from server.', response.status, 'PARSE_ERROR');
+  }
+
+  if (!response.ok || !parsed.success) {
+    throw new ApiError(
+      parsed.error?.message ?? 'Request failed. Please try again.',
+      response.status,
+      parsed.error?.code ?? 'API_ERROR'
+    );
+  }
+
+  return parsed.data as T;
+}
+
+export const rideAssistApi = {
+  requestOtp(phoneNumber: string, purpose: 'login' | 'register') {
+    return request<{
+      phoneNumber: string;
+      purpose: 'login' | 'register';
+      isExistingDriver: boolean;
+      expiresInSeconds: number;
+      devOtp?: string;
+    }>('/auth/request-otp', {
+      method: 'POST',
+      body: { phoneNumber, purpose },
+      auth: false,
+    });
+  },
+
+  verifyOtp(phoneNumber: string, otp: string, purpose: 'login' | 'register', deviceLabel?: string) {
+    return request<{
+      accessToken: string;
+      refreshToken: string;
+      sessionId: string;
+      trialGranted: boolean;
+      user: AuthUser;
+      subscription: UserSubscription;
+    }>('/auth/verify-otp', {
+      method: 'POST',
+      body: { phoneNumber, otp, purpose, deviceLabel },
+      auth: false,
+    });
+  },
+
+  logout(allDevices = false) {
+    return request<{ loggedOut: boolean }>('/auth/logout', {
+      method: 'POST',
+      body: { allDevices },
+    });
+  },
+
+  getMe() {
+    return request<AuthUser & { subscription: UserSubscription }>('/auth/me');
+  },
+
+  updateProfile(input: {
+    fullName: string;
+    city: string;
+    vehicleType: DriverProfile['vehicleType'];
+    vehicleNumber?: string | null;
+    email?: string;
+    preferredPlatformSlugs?: string[];
+  }) {
+    return request<AuthUser & { subscription: UserSubscription }>('/auth/profile', {
+      method: 'PUT',
+      body: input,
+    });
+  },
+
+  deleteAccount() {
+    return request<{ deleted: boolean }>('/auth/account', { method: 'DELETE' });
+  },
+
+  getPreferences() {
+    return request<RidePreferences>('/rides/preferences');
+  },
+
+  updatePreferences(updates: Partial<RidePreferences>) {
+    return request<RidePreferences>('/rides/preferences', {
+      method: 'PATCH',
+      body: updates,
+    });
+  },
+
+  getPlatforms() {
+    return request<SupportedPlatform[]>('/rides/platforms');
+  },
+
+  updatePlatformPreference(
+    platformId: string,
+    payload: { isEnabled?: boolean; notificationPermissionGranted?: boolean }
+  ) {
+    return request<SupportedPlatform[]>(`/rides/platforms/${platformId}`, {
+      method: 'PATCH',
+      body: payload,
+    });
+  },
+
+  ingestRideNotification(payload: {
+    platformSlug?: string;
+    platformName?: string;
+    packageName?: string;
+    sourceType?: 'notification_listener' | 'official_api' | 'manual_entry';
+    detectedFareInr?: number;
+    rawTitle?: string;
+    rawBody?: string;
+    pickupInfo?: string;
+    dropInfo?: string;
+    estimatedDistanceKm?: number;
+    estimatedDurationMin?: number;
+    notificationTimestamp?: string;
+  }) {
+    return request<RideOpportunityEvent>('/rides/notifications', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  getRideActivity(params?: {
+    status?: string;
+    platform?: string;
+    fromDate?: string;
+    toDate?: string;
+    page?: number;
+    limit?: number;
+  }) {
+    const query = new URLSearchParams();
+    if (params?.status) query.append('status', params.status);
+    if (params?.platform) query.append('platform', params.platform);
+    if (params?.fromDate) query.append('fromDate', params.fromDate);
+    if (params?.toDate) query.append('toDate', params.toDate);
+    if (params?.page) query.append('page', String(params.page));
+    if (params?.limit) query.append('limit', String(params.limit));
+    const qs = query.toString();
+    return request<{
+      items: RideActivityItem[];
+      pagination: { page: number; limit: number; total: number; hasMore: boolean };
+    }>(`/rides/activity${qs ? `?${qs}` : ''}`);
+  },
+
+  updateRideActivityStatus(
+    activityId: string,
+    status: 'opened_in_app' | 'driver_marked_completed' | 'driver_dismissed'
+  ) {
+    return request<{ id: string; status: string; fareInr: number; earningsVerified: boolean }>(
+      `/rides/activity/${activityId}`,
+      { method: 'PATCH', body: { status } }
+    );
+  },
+
+  getAnalytics() {
+    return request<DriverAnalytics>('/rides/analytics');
+  },
+
+  getSubscriptionPlans() {
+    return request<SubscriptionPlan[]>('/subscriptions/plans', { auth: false });
+  },
+
+  getCurrentSubscription() {
+    return request<UserSubscription>('/subscriptions/current');
+  },
+
+  cancelSubscription(reason?: string) {
+    return request<UserSubscription>('/subscriptions/cancel', {
+      method: 'POST',
+      body: reason ? { reason } : {},
+    });
+  },
+
+  createPaymentOrder(
+    planCode: 'monthly_199' | 'yearly_1999',
+    explicitConsent: boolean,
+    idempotencyKey?: string
+  ) {
+    return request<RazorpayOrderData>('/payments/create-order', {
+      method: 'POST',
+      body: { planCode, explicitConsent, idempotencyKey },
+    });
+  },
+
+  verifyPayment(payload: {
+    razorpayOrderId: string;
+    razorpayPaymentId: string;
+    razorpaySignature: string;
+  }) {
+    return request<{
+      verified: boolean;
+      alreadyProcessed: boolean;
+      transactionId: string;
+      subscriptionId: string;
+      razorpayOrderId: string;
+      razorpayPaymentId: string;
+      amountInr: number;
+      subscription: UserSubscription;
+    }>('/payments/verify', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  recordPaymentFailure(razorpayOrderId: string, reason: string) {
+    return request<{ transactionId: string; status: string }>('/payments/failure', {
+      method: 'POST',
+      body: { razorpayOrderId, reason },
+    });
+  },
+
+  getPaymentHistory(page = 1, limit = 30) {
+    return request<{
+      items: PaymentHistoryItem[];
+      pagination: { page: number; limit: number; total: number; hasMore: boolean };
+    }>(`/payments/history?page=${page}&limit=${limit}`);
+  },
+
+  listSupportTickets() {
+    return request<SupportTicket[]>('/support/tickets');
+  },
+
+  createSupportTicket(payload: {
+    category: SupportTicket['category'];
+    subject: string;
+    description: string;
+    priority?: SupportTicket['priority'];
+  }) {
+    return request<SupportTicket>('/support/tickets', {
+      method: 'POST',
+      body: payload,
+    });
+  },
+};
