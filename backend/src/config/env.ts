@@ -19,8 +19,7 @@ const rawEnvSchema = z.object({
     .transform((v) => v !== 'false'),
   DB_ENFORCE_RLS: z
     .string()
-    .optional()
-    .transform((v) => v === 'true'),
+    .optional(),
   DB_RLS_ROLE: z.string().default('rideassist_app'),
   USE_IN_MEMORY_DB: z
     .string()
@@ -138,7 +137,15 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     .map((o) => o.trim())
     .filter((o) => o.length > 0 && o !== '*');
 
+  const dbEnforceRls =
+    d.DB_ENFORCE_RLS === undefined || d.DB_ENFORCE_RLS === ''
+      ? isStrictEnv
+      : d.DB_ENFORCE_RLS === 'true';
+
   if (isStrictEnv) {
+    if (d.NODE_ENV === 'production' && !dbEnforceRls) {
+      throw new Error('DB_ENFORCE_RLS cannot be disabled in production.');
+    }
     if (!databaseUrl || d.USE_IN_MEMORY_DB) {
       throw new Error('DATABASE_URL must be configured and USE_IN_MEMORY_DB must be false in staging/production.');
     }
@@ -177,8 +184,8 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     if (corsOrigins.length === 0) {
       throw new Error('CORS_ALLOWED_ORIGINS must specify at least one explicit origin in staging/production.');
     }
-    if (d.NODE_ENV === 'production' && corsOrigins.some((o) => o.startsWith('http://localhost'))) {
-      throw new Error('HTTP localhost CORS origins are forbidden in production.');
+    if (d.NODE_ENV === 'production' && corsOrigins.some((o) => !o.startsWith('https://'))) {
+      throw new Error('All CORS_ALLOWED_ORIGINS must use https:// in production.');
     }
   } else if (jwtAccessSecret === jwtRefreshSecret) {
     throw new Error('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct.');
@@ -186,6 +193,7 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
 
   return {
     ...d,
+    DB_ENFORCE_RLS: dbEnforceRls,
     CORS_ALLOWED_ORIGINS: corsOrigins,
     DATABASE_URL: databaseUrl,
     JWT_ACCESS_SECRET: jwtAccessSecret,
