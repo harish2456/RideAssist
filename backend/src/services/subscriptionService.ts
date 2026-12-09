@@ -1,0 +1,397 @@
+import { query, QueryExecutor, withTransaction } from '../config/database';
+import { env } from '../config/env';
+import { hmacSha256, timingSafeEqualHex } from '../utils/crypto';
+import { AppError } from '../utils/errors';
+
+export type SubscriptionStatus =
+  | 'trial'
+  | 'active'
+  | 'expired'
+  | 'cancelled'
+  | 'refunded'
+  | 'pending_payment';
+
+export interface SignedEntitlementLease {
+  version: 1;
+  userId: string;
+  subscriptionId: string | null;
+  planCode: string;
+  status: SubscriptionStatus;
+  hasAccess: boolean;
+  issuedAtMs: number;
+  serverNowMs: number;
+  expiresAtMs: number;
+  remainingSeconds: number;
+  maxOfflineGraceSeconds: number;
+  signature: string;
+}
+
+export interface AuthoritativeSubscription {
+  subscriptionId: string | null;
+  planCode: string;
+  planName: string;
+  billingCycle: 'trial' | 'monthly' | 'yearly';
+  status: SubscriptionStatus;
+  hasAccess: boolean;
+  isTrial: boolean;
+  startsAt: string | null;
+  expiresAt: string | null;
+  remainingSeconds: number;
+  autoRenew: boolean;
+  cancelledAt: string | null;
+  revokedReason: string | null;
+  verifiedByBackendAt: string;
+  entitlement: SignedEntitlementLease;
+}
+
+function canonicalLeasePayload(lease: Omit<SignedEntitlementLease, 'signature'>): string {
+  return [
+    lease.version,
+    lease.userId,
+    lease.subscriptionId ?? 'none',
+    lease.planCode,
+    lease.status,
+    lease.hasAccess ? '1' : '0',
+    lease.issuedAtMs,
+    lease.serverNowMs,
+    lease.expiresAtMs,
+    lease.remainingSeconds,
+    lease.maxOfflineGraceSeconds,
+  ].join('|');
+}
+
+export function signEntitlementLease(
+  payload: Omit<SignedEntitlementLease, 'signature'>,
+  secret = env.ENTITLEMENT_SIGNING_SECRET
+): SignedEntitlementLease {
+  const signature = hmacSha256(canonicalLeasePayload(payload), secret);
+  return { ...payload, signature };
+}
+
+/**
+ * Verifies a signed entitlement lease using monotonic elapsed time since lease issuance,
+ * preventing device wall-clock rollback attacks and bounding offline access to a strict grace window.
+ */
+export function verifySignedEntitlementLease(
+  lease: SignedEntitlementLease,
+  monotonicElapsedMs: number,
+  secret = env.ENTITLEMENT_SIGNING_SECRET
+): { valid: boolean; reason: string; effectiveRemainingSeconds: number } {
+  if (!lease || lease.version !== 1 || !lease.signature) {
+    return { valid: false, reason: 'MALFORMED_LEASE', effectiveRemainingSeconds: 0 };
+  }
+
+  const { signature, ...unsigned } = lease;
+  const expectedSig = hmacSha256(canonicalLeasePayload(unsigned), secret);
+  if (!timingSafeEqualHex(expectedSig, signature)) {
+    return { valid: false, reason: 'INVALID_LEASE_SIGNATURE', effectiveRemainingSeconds: 0 };
+  }
+
+  if (!lease.hasAccess || (lease.status !== 'trial' && lease.status !== 'active')) {
+    return { valid: false, reason: 'NO_ACTIVE_ENTITLEMENT', effectiveRemainingSeconds: 0 };
+  }
+
+  // Negative or non-finite monotonic elapsed time indicates tampering or reboot anomaly
+  if (!Number.isFinite(monotonicElapsedMs) || monotonicElapsedMs < 0) {
+    return { valid: false, reason: 'CLOCK_ANOMALY_DETECTED', effectiveRemainingSeconds: 0 };
+  }
+
+  const elapsedSeconds = Math.floor(monotonicElapsedMs / 1000);
+  if (elapsedSeconds > lease.maxOfflineGraceSeconds) {
+    return { valid: false, reason: 'OFFLINE_GRACE_EXCEEDED', effectiveRemainingSeconds: 0 };
+  }
+
+  const remaining = Math.max(0, lease.remainingSeconds - elapsedSeconds);
+  if (remaining <= 0) {
+    return { valid: false, reason: 'LEASE_EXPIRED', effectiveRemainingSeconds: 0 };
+  }
+
+  return { valid: true, reason: 'OK', effectiveRemainingSeconds: remaining };
+}
+
+export async function listSubscriptionPlans() {
+  const res = await query<{
+    id: string;
+    code: string;
+    name: string;
+    description: string;
+    billing_cycle: 'trial' | 'monthly' | 'yearly';
+    price_inr: number;
+    price_paise: number;
+    duration_hours: number;
+    features: string[];
+  }>(
+    `SELECT id, code, name, description, billing_cycle, price_inr, price_paise, duration_hours, features
+     FROM subscription_plans
+     WHERE is_active = TRUE
+     ORDER BY price_inr ASC`
+  );
+
+  return res.rows.map((p) => ({
+    id: p.id,
+    code: p.code,
+    name: p.name,
+    description: p.description,
+    billingCycle: p.billing_cycle,
+    priceInr: Number(p.price_inr),
+    pricePaise: Number(p.price_paise),
+    durationHours: Number(p.duration_hours),
+    features: Array.isArray(p.features) ? p.features : [],
+  }));
+}
+
+export async function getAuthoritativeSubscription(
+  userId: string
+): Promise<AuthoritativeSubscription> {
+  return withTransaction(async (client) => {
+    // Use PostgreSQL server clock for authoritative evaluation (immune to device clock manipulation)
+    const clockRes = await client.query<{ server_now: Date }>('SELECT NOW() AS server_now');
+    const serverNow = new Date(clockRes.rows[0].server_now);
+    const serverNowMs = serverNow.getTime();
+
+    const subRes = await client.query<{
+      id: string;
+      plan_code: string;
+      plan_name: string;
+      billing_cycle: 'trial' | 'monthly' | 'yearly';
+      status: SubscriptionStatus;
+      starts_at: Date;
+      expires_at: Date;
+      cancelled_at: Date | null;
+      auto_renew: boolean;
+      revoked_reason: string | null;
+    }>(
+      `SELECT us.id, us.plan_code, sp.name AS plan_name, sp.billing_cycle,
+              us.status, us.starts_at, us.expires_at, us.cancelled_at, us.auto_renew, us.revoked_reason
+       FROM user_subscriptions us
+       JOIN subscription_plans sp ON sp.id = us.plan_id
+       WHERE us.user_id = $1
+       ORDER BY
+         CASE WHEN us.status = 'active' THEN 0 WHEN us.status = 'trial' THEN 1 ELSE 2 END,
+         us.created_at DESC
+       LIMIT 1`,
+      [userId]
+    );
+
+    const sub = subRes.rows[0];
+    if (!sub) {
+      const lease = signEntitlementLease({
+        version: 1,
+        userId,
+        subscriptionId: null,
+        planCode: 'none',
+        status: 'expired',
+        hasAccess: false,
+        issuedAtMs: serverNowMs,
+        serverNowMs,
+        expiresAtMs: 0,
+        remainingSeconds: 0,
+        maxOfflineGraceSeconds: 0,
+      });
+
+      return {
+        subscriptionId: null,
+        planCode: 'none',
+        planName: 'No Active Plan',
+        billingCycle: 'trial',
+        status: 'expired',
+        hasAccess: false,
+        isTrial: false,
+        startsAt: null,
+        expiresAt: null,
+        remainingSeconds: 0,
+        autoRenew: false,
+        cancelledAt: null,
+        revokedReason: null,
+        verifiedByBackendAt: serverNow.toISOString(),
+        entitlement: lease,
+      };
+    }
+
+    const expiresAtMs = new Date(sub.expires_at).getTime();
+    let effectiveStatus: SubscriptionStatus = sub.status;
+    let remainingSeconds = Math.max(0, Math.floor((expiresAtMs - serverNowMs) / 1000));
+
+    // Check if the subscription's linked payment was refunded
+    const refundedTx = await client.query<{ id: string }>(
+      `SELECT id FROM payment_transactions
+       WHERE subscription_id = $1 AND status = 'refunded'
+       LIMIT 1`,
+      [sub.id]
+    );
+    if (refundedTx.rows.length > 0 && effectiveStatus !== 'refunded') {
+      effectiveStatus = 'refunded';
+      remainingSeconds = 0;
+      await client.query(
+        `UPDATE user_subscriptions
+         SET status = 'refunded', auto_renew = FALSE, revoked_reason = COALESCE(revoked_reason, 'Linked payment refunded'), updated_at = NOW()
+         WHERE id = $1`,
+        [sub.id]
+      );
+    } else if ((effectiveStatus === 'trial' || effectiveStatus === 'active') && remainingSeconds <= 0) {
+      effectiveStatus = 'expired';
+      remainingSeconds = 0;
+      await client.query(
+        `UPDATE user_subscriptions SET status = 'expired', updated_at = NOW() WHERE id = $1`,
+        [sub.id]
+      );
+    }
+
+    const hasAccess =
+      (effectiveStatus === 'trial' || effectiveStatus === 'active') && remainingSeconds > 0;
+
+    if (!hasAccess) {
+      remainingSeconds = 0;
+    }
+
+    const maxOfflineGraceSeconds = hasAccess
+      ? Math.min(remainingSeconds, env.ENTITLEMENT_OFFLINE_GRACE_SECONDS)
+      : 0;
+
+    const lease = signEntitlementLease({
+      version: 1,
+      userId,
+      subscriptionId: sub.id,
+      planCode: sub.plan_code,
+      status: effectiveStatus,
+      hasAccess,
+      issuedAtMs: serverNowMs,
+      serverNowMs,
+      expiresAtMs: hasAccess ? expiresAtMs : 0,
+      remainingSeconds,
+      maxOfflineGraceSeconds,
+    });
+
+    return {
+      subscriptionId: sub.id,
+      planCode: sub.plan_code,
+      planName: sub.plan_name,
+      billingCycle: sub.billing_cycle,
+      status: effectiveStatus,
+      hasAccess,
+      isTrial: effectiveStatus === 'trial',
+      startsAt: new Date(sub.starts_at).toISOString(),
+      expiresAt: new Date(sub.expires_at).toISOString(),
+      remainingSeconds,
+      autoRenew: Boolean(sub.auto_renew),
+      cancelledAt: sub.cancelled_at ? new Date(sub.cancelled_at).toISOString() : null,
+      revokedReason: sub.revoked_reason,
+      verifiedByBackendAt: serverNow.toISOString(),
+      entitlement: lease,
+    };
+  }, { userId, role: 'system_auth' });
+}
+
+export async function activatePaidSubscriptionInTx(
+  client: QueryExecutor,
+  userId: string,
+  planId: string
+): Promise<{ subscriptionId: string; planCode: string; planName: string; startsAt: string; expiresAt: string }> {
+  const planRes = await client.query<{
+    id: string;
+    code: string;
+    name: string;
+    duration_hours: number;
+  }>(
+    'SELECT id, code, name, duration_hours FROM subscription_plans WHERE id = $1 AND is_active = TRUE LIMIT 1',
+    [planId]
+  );
+  const plan = planRes.rows[0];
+  if (!plan) {
+    throw new AppError('Subscription plan not found.', 404, 'PLAN_NOT_FOUND');
+  }
+
+  // Supersede any previous active or trial subscription cleanly so single-active constraint holds
+  await client.query(
+    `UPDATE user_subscriptions
+     SET status = 'expired', updated_at = NOW()
+     WHERE user_id = $1 AND status IN ('trial', 'active')`,
+    [userId]
+  );
+
+  const nowRes = await client.query<{ server_now: Date }>('SELECT NOW() AS server_now');
+  const startsAt = new Date(nowRes.rows[0].server_now);
+  const expiresAt = new Date(startsAt.getTime() + Number(plan.duration_hours) * 3600 * 1000);
+
+  const inserted = await client.query<{ id: string }>(
+    `INSERT INTO user_subscriptions
+      (user_id, plan_id, plan_code, status, starts_at, expires_at, auto_renew, renewal_consent_granted)
+     VALUES ($1, $2, $3, 'active', $4, $5, FALSE, FALSE)
+     RETURNING id`,
+    [userId, plan.id, plan.code, startsAt, expiresAt]
+  );
+
+  return {
+    subscriptionId: inserted.rows[0].id,
+    planCode: plan.code,
+    planName: plan.name,
+    startsAt: startsAt.toISOString(),
+    expiresAt: expiresAt.toISOString(),
+  };
+}
+
+export async function revokeSubscriptionForRefundInTx(
+  client: QueryExecutor,
+  userId: string,
+  subscriptionId: string | null,
+  reason: string
+): Promise<void> {
+  if (subscriptionId) {
+    await client.query(
+      `UPDATE user_subscriptions
+       SET status = 'refunded', auto_renew = FALSE, revoked_reason = $1, updated_at = NOW()
+       WHERE id = $2 AND user_id = $3`,
+      [reason, subscriptionId, userId]
+    );
+  } else {
+    await client.query(
+      `UPDATE user_subscriptions
+       SET status = 'refunded', auto_renew = FALSE, revoked_reason = $1, updated_at = NOW()
+       WHERE user_id = $2 AND status = 'active'`,
+      [reason, userId]
+    );
+  }
+
+  await client.query(
+    `UPDATE ride_preferences
+     SET assistant_active = FALSE, floating_overlay_enabled = FALSE, updated_at = NOW()
+     WHERE user_id = $1`,
+    [userId]
+  );
+}
+
+export async function cancelUserSubscription(userId: string, reason?: string) {
+  const current = await getAuthoritativeSubscription(userId);
+  if (!current.subscriptionId) {
+    throw new AppError('No subscription found to cancel.', 404, 'SUBSCRIPTION_NOT_FOUND');
+  }
+  if (!current.hasAccess) {
+    throw new AppError(
+      'Subscription is already expired, cancelled, or refunded.',
+      400,
+      'INVALID_SUBSCRIPTION_STATE'
+    );
+  }
+
+  await withTransaction(async (client) => {
+    await client.query(
+      `UPDATE user_subscriptions
+       SET status = 'cancelled',
+           auto_renew = FALSE,
+           cancelled_at = NOW(),
+           revoked_reason = $1,
+           updated_at = NOW()
+       WHERE user_id = $2 AND status IN ('trial', 'active')`,
+      [reason?.trim() || 'Cancelled by driver', userId]
+    );
+
+    await client.query(
+      `UPDATE ride_preferences
+       SET assistant_active = FALSE, floating_overlay_enabled = FALSE, updated_at = NOW()
+       WHERE user_id = $1`,
+      [userId]
+    );
+  }, { userId, role: 'system_auth' });
+
+  return getAuthoritativeSubscription(userId);
+}

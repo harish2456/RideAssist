@@ -1,0 +1,106 @@
+import { z } from 'zod';
+
+export const cancelSubscriptionSchema = z.object({
+  reason: z.string().trim().max(300).optional(),
+});
+
+export const createPaymentOrderSchema = z.object({
+  planCode: z.enum(['monthly_199', 'yearly_1999']),
+  explicitConsent: z.boolean(),
+  idempotencyKey: z.string().trim().min(6).max(120).optional(),
+});
+
+export const verifyPaymentSchema = z.object({
+  razorpayOrderId: z.string().trim().min(4).max(120),
+  razorpayPaymentId: z.string().trim().min(4).max(120),
+  razorpaySignature: z.string().trim().min(16).max(256),
+});
+
+export const recordPaymentFailureSchema = z.object({
+  razorpayOrderId: z.string().trim().min(4).max(120),
+  reason: z.string().trim().min(1).max(500),
+});
+
+export const adminRefundSchema = z.object({
+  amountPaise: z.number().int().positive().optional(),
+  reason: z.string().trim().min(3).max(300).default('Admin initiated refund'),
+});
+
+export const updateRidePreferencesSchema = z.object({
+  minimumFareInr: z.number().int().min(0).max(50000).optional(),
+  assistantActive: z.boolean().optional(),
+  floatingOverlayEnabled: z.boolean().optional(),
+  soundAlertsEnabled: z.boolean().optional(),
+  vibrationAlertsEnabled: z.boolean().optional(),
+  quietHoursEnabled: z.boolean().optional(),
+  quietHoursStart: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/)
+    .nullable()
+    .optional(),
+  quietHoursEnd: z
+    .string()
+    .regex(/^\d{2}:\d{2}$/)
+    .nullable()
+    .optional(),
+  themeMode: z.enum(['light', 'dark', 'system']).optional(),
+});
+
+export const updatePlatformPreferenceSchema = z.object({
+  isEnabled: z.boolean().optional(),
+  notificationPermissionGranted: z.boolean().optional(),
+});
+
+export const ingestRideNotificationSchema = z.object({
+  platformSlug: z.string().trim().max(40).optional(),
+  platformName: z.string().trim().min(1).max(80).optional(),
+  packageName: z.string().trim().max(160).optional(),
+  sourceType: z.enum(['notification_listener', 'official_api', 'manual_entry']).optional(),
+  detectedFareInr: z.number().finite().min(0).max(100000).optional(),
+  rawTitle: z.string().max(300).optional(),
+  rawBody: z.string().max(1000).optional(),
+  pickupInfo: z.string().max(300).optional(),
+  dropInfo: z.string().max(300).optional(),
+  estimatedDistanceKm: z.number().finite().min(0).max(1000).optional(),
+  estimatedDurationMin: z.number().int().min(0).max(1440).optional(),
+  notificationTimestamp: z.string().datetime().optional(),
+  dedupeKey: z.string().trim().min(4).max(128).optional(),
+});
+
+export const ingestRideBatchSchema = z.object({
+  notifications: z.array(ingestRideNotificationSchema).min(1).max(25),
+});
+
+export const updateRideActivityStatusSchema = z.object({
+  status: z.enum(['opened_in_app', 'driver_marked_completed', 'driver_dismissed']),
+});
+
+export const createSupportTicketSchema = z.object({
+  category: z.enum(['billing', 'permissions', 'platforms', 'bug_report', 'account', 'general']),
+  subject: z.string().trim().min(4).max(160),
+  description: z.string().trim().min(10).max(2000),
+  priority: z.enum(['low', 'normal', 'high', 'urgent']).optional(),
+});
+
+export const adminToggleDriverSchema = z.object({
+  isActive: z.boolean(),
+});
+
+export const adminUpdateSubscriptionSchema = z.object({
+  status: z.enum(['active', 'expired', 'cancelled', 'refunded']),
+  extendDays: z.number().int().min(0).max(365).optional(),
+  reason: z.string().trim().max(300).optional(),
+});
+
+export const adminUpdatePlatformSchema = z.object({
+  name: z.string().trim().min(2).max(80).optional(),
+  androidPackageName: z.string().trim().min(3).max(160).optional(),
+  integrationDisclosure: z.string().trim().min(10).max(1000).optional(),
+  notificationFormatVerified: z.boolean().optional(),
+  isActive: z.boolean().optional(),
+});
+
+export const adminRespondTicketSchema = z.object({
+  status: z.enum(['open', 'in_progress', 'resolved', 'closed']),
+  adminResponse: z.string().trim().min(2).max(2000),
+});

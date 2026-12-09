@@ -23,7 +23,7 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
     expect(res.status).toBe(200);
     expect(res.body.success).toBe(true);
     expect(res.body.service).toBe('rideassist-backend');
-    expect(res.body.phase).toBe(1);
+    expect(res.body.phase).toBeGreaterThanOrEqual(1);
   });
 
   it('CORS policy rejects untrusted origins with 403 and accepts allowlisted origins', async () => {
@@ -57,6 +57,7 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
     const strongA = 'a'.repeat(40);
     const strongB = 'b'.repeat(40);
     const strongC = 'c'.repeat(40);
+    const strongD = 'd'.repeat(40);
 
     expect(() =>
       parseEnv({
@@ -65,7 +66,11 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
         JWT_ACCESS_SECRET: strongA,
         JWT_REFRESH_SECRET: strongA, // identical must fail
         OTP_HMAC_SECRET: strongC,
+        ENTITLEMENT_SIGNING_SECRET: strongD,
         OTP_MODE: 'msg91',
+        RAZORPAY_KEY_ID: 'rzp_live_1234567890',
+        RAZORPAY_KEY_SECRET: 'live_secret_1234567890',
+        RAZORPAY_WEBHOOK_SECRET: 'live_webhook_1234567890',
         CORS_ALLOWED_ORIGINS: 'https://admin.rideassist.in',
       })
     ).toThrow(/distinct/);
@@ -77,10 +82,30 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
         JWT_ACCESS_SECRET: strongA,
         JWT_REFRESH_SECRET: strongB,
         OTP_HMAC_SECRET: strongC,
+        ENTITLEMENT_SIGNING_SECRET: strongD,
         OTP_MODE: 'dev',
+        RAZORPAY_KEY_ID: 'rzp_live_1234567890',
+        RAZORPAY_KEY_SECRET: 'live_secret_1234567890',
+        RAZORPAY_WEBHOOK_SECRET: 'live_webhook_1234567890',
         CORS_ALLOWED_ORIGINS: 'https://admin.rideassist.in',
       })
     ).toThrow(/OTP_MODE=dev/);
+
+    expect(() =>
+      parseEnv({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/rideassist',
+        JWT_ACCESS_SECRET: strongA,
+        JWT_REFRESH_SECRET: strongB,
+        OTP_HMAC_SECRET: strongC,
+        ENTITLEMENT_SIGNING_SECRET: strongD,
+        OTP_MODE: 'msg91',
+        RAZORPAY_KEY_ID: 'rzp_test_not_allowed_in_prod',
+        RAZORPAY_KEY_SECRET: 'secret_1234567890',
+        RAZORPAY_WEBHOOK_SECRET: 'webhook_1234567890',
+        CORS_ALLOWED_ORIGINS: 'https://admin.rideassist.in',
+      })
+    ).toThrow(/rzp_test/);
 
     const validProd = parseEnv({
       NODE_ENV: 'production',
@@ -88,7 +113,11 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
       JWT_ACCESS_SECRET: strongA,
       JWT_REFRESH_SECRET: strongB,
       OTP_HMAC_SECRET: strongC,
+      ENTITLEMENT_SIGNING_SECRET: strongD,
       OTP_MODE: 'msg91',
+      RAZORPAY_KEY_ID: 'rzp_live_1234567890',
+      RAZORPAY_KEY_SECRET: 'live_secret_1234567890',
+      RAZORPAY_WEBHOOK_SECRET: 'live_webhook_1234567890',
       CORS_ALLOWED_ORIGINS: 'https://admin.rideassist.in',
     });
     expect(validProd.NODE_ENV).toBe('production');

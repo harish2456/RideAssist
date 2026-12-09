@@ -6,6 +6,12 @@ import { globalRateLimiter } from './middleware/rateLimit';
 import { errorHandler } from './middleware/errorHandler';
 import { AppError } from './utils/errors';
 import authRoutes from './routes/authRoutes';
+import subscriptionRoutes from './routes/subscriptionRoutes';
+import paymentRoutes from './routes/paymentRoutes';
+import rideRoutes from './routes/rideRoutes';
+import supportRoutes from './routes/supportRoutes';
+import adminRoutes from './routes/adminRoutes';
+import { razorpayWebhookHandler } from './webhooks/razorpayWebhook';
 
 export function buildCorsOptions(allowedOrigins: string[] = env.CORS_ALLOWED_ORIGINS): CorsOptions {
   const allowSet = new Set(allowedOrigins);
@@ -51,13 +57,21 @@ export function createApp() {
     res.json({
       success: true,
       service: 'rideassist-backend',
-      phase: 1,
+      phase: 2,
       status: 'healthy',
       timestamp: new Date().toISOString(),
     });
   });
 
+  // Razorpay webhooks mounted before rate-limited API routes (raw body preserved above)
+  app.post('/api/v1/webhooks/razorpay', razorpayWebhookHandler);
+
   app.use('/api/v1/auth', authRoutes);
+  app.use('/api/v1/subscriptions', subscriptionRoutes);
+  app.use('/api/v1/payments', paymentRoutes);
+  app.use('/api/v1/rides', rideRoutes);
+  app.use('/api/v1/support', supportRoutes);
+  app.use('/api/v1/admin', adminRoutes);
 
   app.use((_req, res) => {
     res.status(404).json({

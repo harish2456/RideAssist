@@ -32,6 +32,12 @@ const rawEnvSchema = z.object({
   JWT_ACCESS_TTL: z.string().default('15m'),
   JWT_REFRESH_TTL: z.string().default('30d'),
   OTP_HMAC_SECRET: z.string().optional().default(''),
+  ENTITLEMENT_SIGNING_SECRET: z.string().optional().default(''),
+  ENTITLEMENT_OFFLINE_GRACE_SECONDS: z.coerce.number().int().min(60).max(7200).default(1800),
+
+  RAZORPAY_KEY_ID: z.string().optional().default(''),
+  RAZORPAY_KEY_SECRET: z.string().optional().default(''),
+  RAZORPAY_WEBHOOK_SECRET: z.string().optional().default(''),
 
   OTP_MODE: z.enum(['dev', 'supabase', 'sms_webhook', 'msg91', 'twilio']).default('dev'),
   OTP_TTL_SECONDS: z.coerce.number().int().min(60).max(900).default(300),
@@ -71,6 +77,11 @@ export interface AppEnv {
   JWT_ACCESS_TTL: string;
   JWT_REFRESH_TTL: string;
   OTP_HMAC_SECRET: string;
+  ENTITLEMENT_SIGNING_SECRET: string;
+  ENTITLEMENT_OFFLINE_GRACE_SECONDS: number;
+  RAZORPAY_KEY_ID: string;
+  RAZORPAY_KEY_SECRET: string;
+  RAZORPAY_WEBHOOK_SECRET: string;
   OTP_MODE: 'dev' | 'supabase' | 'sms_webhook' | 'msg91' | 'twilio';
   OTP_TTL_SECONDS: number;
   OTP_MAX_ATTEMPTS: number;
@@ -116,6 +127,9 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
   const otpHmacSecret =
     d.OTP_HMAC_SECRET ||
     (!isStrictEnv ? 'dev-only-otp-hmac-secret-rideassist-phase1-local-key-32bytes' : '');
+  const entitlementSigningSecret =
+    d.ENTITLEMENT_SIGNING_SECRET ||
+    (!isStrictEnv ? 'dev-only-entitlement-signing-secret-rideassist-phase2-32bytes' : '');
   const databaseUrl =
     d.DATABASE_URL ||
     (!isStrictEnv ? 'postgresql://postgres:postgres@localhost:5432/rideassist' : '');
@@ -140,6 +154,23 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     if (otpHmacSecret.length < 32 || looksLikePlaceholder(otpHmacSecret)) {
       throw new Error('OTP_HMAC_SECRET must be a non-placeholder secret of at least 32 characters in staging/production.');
     }
+    if (entitlementSigningSecret.length < 32 || looksLikePlaceholder(entitlementSigningSecret)) {
+      throw new Error('ENTITLEMENT_SIGNING_SECRET must be a non-placeholder secret of at least 32 characters in staging/production.');
+    }
+    if (
+      entitlementSigningSecret === jwtAccessSecret ||
+      entitlementSigningSecret === jwtRefreshSecret
+    ) {
+      throw new Error('ENTITLEMENT_SIGNING_SECRET must be distinct from JWT secrets.');
+    }
+    if (d.NODE_ENV === 'production') {
+      if (!d.RAZORPAY_KEY_ID || !d.RAZORPAY_KEY_SECRET || !d.RAZORPAY_WEBHOOK_SECRET) {
+        throw new Error('RAZORPAY_KEY_ID, RAZORPAY_KEY_SECRET, and RAZORPAY_WEBHOOK_SECRET are required in production.');
+      }
+      if (d.RAZORPAY_KEY_ID.startsWith('rzp_test_')) {
+        throw new Error('Razorpay Test Mode keys (rzp_test_*) are forbidden in production.');
+      }
+    }
     if (d.OTP_MODE === 'dev') {
       throw new Error('OTP_MODE=dev is forbidden in staging/production.');
     }
@@ -160,6 +191,7 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     JWT_ACCESS_SECRET: jwtAccessSecret,
     JWT_REFRESH_SECRET: jwtRefreshSecret,
     OTP_HMAC_SECRET: otpHmacSecret,
+    ENTITLEMENT_SIGNING_SECRET: entitlementSigningSecret,
   };
 }
 
