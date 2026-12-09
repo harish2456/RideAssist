@@ -16,9 +16,22 @@ export async function listDrivers(req: Request, res: Response, next: NextFunctio
   try {
     const data = await adminService.listDriversForAdmin({
       search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      city: typeof req.query.city === 'string' ? req.query.city : undefined,
+      vehicleType: typeof req.query.vehicleType === 'string' ? req.query.vehicleType : undefined,
+      subscriptionStatus:
+        typeof req.query.subscriptionStatus === 'string' ? req.query.subscriptionStatus : undefined,
       page: typeof req.query.page === 'string' ? Number(req.query.page) : undefined,
       limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined,
     });
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getDriverDetail(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await adminService.getDriverDetailForAdmin(String(req.params.userId));
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -39,6 +52,7 @@ export async function listSubscriptions(req: Request, res: Response, next: NextF
   try {
     const data = await adminService.listSubscriptionsForAdmin({
       status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      planCode: typeof req.query.planCode === 'string' ? req.query.planCode : undefined,
       page: typeof req.query.page === 'string' ? Number(req.query.page) : undefined,
       limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined,
     });
@@ -64,9 +78,20 @@ export async function listPayments(req: Request, res: Response, next: NextFuncti
   try {
     const data = await adminService.listPaymentsForAdmin({
       status: typeof req.query.status === 'string' ? req.query.status : undefined,
+      fromDate: typeof req.query.fromDate === 'string' ? req.query.fromDate : undefined,
+      toDate: typeof req.query.toDate === 'string' ? req.query.toDate : undefined,
       page: typeof req.query.page === 'string' ? Number(req.query.page) : undefined,
       limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined,
     });
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getPaymentDetail(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await adminService.getPaymentDetailForAdmin(String(req.params.transactionId));
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -81,6 +106,25 @@ export async function refundPayment(req: Request, res: Response, next: NextFunct
       body.amountPaise,
       body.reason
     );
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function listRideActivity(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await adminService.listRideActivityForAdmin({
+      platform: typeof req.query.platform === 'string' ? req.query.platform : undefined,
+      city: typeof req.query.city === 'string' ? req.query.city : undefined,
+      fromDate: typeof req.query.fromDate === 'string' ? req.query.fromDate : undefined,
+      toDate: typeof req.query.toDate === 'string' ? req.query.toDate : undefined,
+      eligibility: typeof req.query.eligibility === 'string' ? req.query.eligibility : undefined,
+      driverId: typeof req.query.driverId === 'string' ? req.query.driverId : undefined,
+      search: typeof req.query.search === 'string' ? req.query.search : undefined,
+      page: typeof req.query.page === 'string' ? Number(req.query.page) : undefined,
+      limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined,
+    });
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -124,6 +168,42 @@ export async function respondSupportTicket(
     const data = await supportService.respondToSupportTicket(
       String(req.params.ticketId),
       req.body
+    );
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function listAdminUsers(_req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await adminService.listAdminUsers();
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function createAdminUser(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await adminService.createAdminUser(req.body);
+    res.status(201).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function toggleAdminUserStatus(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const body = req.body as { isActive: boolean };
+    const data = await adminService.setAdminUserStatus(
+      String(req.params.adminId),
+      req.user!.id,
+      body.isActive
     );
     res.json({ success: true, data });
   } catch (err) {

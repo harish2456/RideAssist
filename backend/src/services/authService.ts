@@ -5,6 +5,7 @@ import { getSupabaseAdminClient } from '../config/supabase';
 import {
   generateSixDigitOtp,
   hashOtp,
+  hashPassword,
   hashPhoneNumber,
   hashRefreshToken,
   normalizeIndianPhone,
@@ -465,12 +466,12 @@ export async function verifyOtp(
         profileCompleted: Boolean(profileRes.rows[0]?.profile_completed),
         profile: profileRes.rows[0]
           ? {
-              fullName: profileRes.rows[0].full_name,
-              city: profileRes.rows[0].city,
-              vehicleType: profileRes.rows[0].vehicle_type,
-              vehicleNumber: profileRes.rows[0].vehicle_number,
-              preferredLanguage: profileRes.rows[0].preferred_language,
-            }
+            fullName: profileRes.rows[0].full_name,
+            city: profileRes.rows[0].city,
+            vehicleType: profileRes.rows[0].vehicle_type,
+            vehicleNumber: profileRes.rows[0].vehicle_number,
+            preferredLanguage: profileRes.rows[0].preferred_language,
+          }
           : null,
       },
       subscription,
@@ -698,12 +699,12 @@ export async function getDriverAccount(userId: string) {
       profileCompleted: Boolean(profileRes.rows[0]?.profile_completed),
       profile: profileRes.rows[0]
         ? {
-            fullName: profileRes.rows[0].full_name,
-            city: profileRes.rows[0].city,
-            vehicleType: profileRes.rows[0].vehicle_type,
-            vehicleNumber: profileRes.rows[0].vehicle_number,
-            preferredLanguage: profileRes.rows[0].preferred_language,
-          }
+          fullName: profileRes.rows[0].full_name,
+          city: profileRes.rows[0].city,
+          vehicleType: profileRes.rows[0].vehicle_type,
+          vehicleNumber: profileRes.rows[0].vehicle_number,
+          preferredLanguage: profileRes.rows[0].preferred_language,
+        }
         : null,
       preferredPlatforms: platformsRes.rows.map((p) => ({
         slug: p.slug,
@@ -856,5 +857,74 @@ export async function deleteDriverAccount(userId: string) {
 
     logger.info('Soft-deleted driver account and revoked all sessions', { userId });
     return { deleted: true };
+  }, { userId, role: 'system_auth' });
+}
+
+
+export async function listActiveSessions(userId: string, currentSessionId: string) {
+  const res = await query<{
+    id: string;
+    device_label: string | null;
+    user_agent: string | null;
+    ip_address: string | null;
+    expires_at: Date;
+    created_at: Date;
+  }>(
+    `SELECT id, device_label, user_agent, ip_address, expires_at, created_at
+     FROM user_sessions
+     WHERE user_id = $1 AND revoked_at IS NULL AND expires_at > NOW()
+     ORDER BY created_at DESC`,
+    [userId],
+    { userId, role: 'system_auth' }
+  );
+
+  return res.rows.map((r) => ({
+    id: r.id,
+    deviceLabel: r.device_label ?? 'Web / Device Session',
+    userAgent: r.user_agent,
+    ipAddress: r.ip_address,
+    isCurrent: r.id === currentSessionId,
+    expiresAt: new Date(r.expires_at).toISOString(),
+    createdAt: new Date(r.created_at).toISOString(),
+  }));
+}
+
+export async function changeAdminPassword(
+  userId: string,
+  currentSessionId: string,
+  currentPassword: string,
+  newPassword: string
+) {
+  return withTransaction(async (client) => {
+    const res = await client.query<{ password_hash: string | null; role: UserRole }>(
+      `SELECT password_hash, role FROM users
+       WHERE id = $1 AND role IN ('admin', 'super_admin') AND deleted_at IS NULL
+       LIMIT 1`,
+      [userId]
+    );
+    const admin = res.rows[0];
+    if (!admin || !admin.password_hash) {
+      throw new AppError('Administrator account not found.', 404, 'USER_NOT_FOUND');
+    }
+
+    const ok = await verifyPassword(currentPassword, admin.password_hash);
+    if (!ok) {
+      throw new AppError('Current password is incorrect.', 400, 'INVALID_CURRENT_PASSWORD');
+    }
+
+    const newHash = await hashPassword(newPassword);
+    await client.query(
+      'UPDATE users SET password_hash = $1, updated_at = NOW() WHERE id = $2',
+      [newHash, userId]
+    );
+
+    // Revoke all other sessions on password change
+    await client.query(
+      `UPDATE user_sessions SET revoked_at = NOW(), updated_at = NOW()
+       WHERE user_id = $1 AND id <> $2 AND revoked_at IS NULL`,
+      [userId, currentSessionId]
+    );
+
+    return { passwordUpdated: true, otherSessionsRevoked: true };
   }, { userId, role: 'system_auth' });
 }

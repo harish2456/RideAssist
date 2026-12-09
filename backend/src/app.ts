@@ -30,7 +30,13 @@ export function buildCorsOptions(allowedOrigins: string[] = env.CORS_ALLOWED_ORI
     },
     credentials: true,
     methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    allowedHeaders: ['Content-Type', 'Authorization', 'x-razorpay-signature', 'x-razorpay-event-id'],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-Requested-With',
+      'x-razorpay-signature',
+      'x-razorpay-event-id',
+    ],
     optionsSuccessStatus: 204,
   };
 }

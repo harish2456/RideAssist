@@ -104,3 +104,17 @@ export const adminRespondTicketSchema = z.object({
   status: z.enum(['open', 'in_progress', 'resolved', 'closed']),
   adminResponse: z.string().trim().min(2).max(2000),
 });
+
+export const adminCreateAdminUserSchema = z.object({
+  email: z.string().trim().email('Enter a valid email address.').max(255),
+  phoneNumber: z.string().trim().min(10).max(20),
+  password: z
+    .string()
+    .min(10, 'Password must be at least 10 characters.')
+    .max(128, 'Password must be at most 128 characters.'),
+  role: z.enum(['admin', 'super_admin']),
+});
+
+export const adminToggleAdminUserSchema = z.object({
+  isActive: z.boolean(),
+});

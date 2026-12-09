@@ -1,5 +1,6 @@
 import { NextFunction, Request, Response } from 'express';
 import {
+  AdminChangePasswordInput,
   AdminLoginInput,
   DriverProfileInput,
   FcmTokenInput,
@@ -9,6 +10,12 @@ import {
   VerifyOtpInput,
 } from '../models/authSchemas';
 import * as authService from '../services/authService';
+import {
+  clearAdminRefreshCookie,
+  getAdminRefreshCookie,
+  setAdminRefreshCookie,
+} from '../utils/cookies';
+import { AppError } from '../utils/errors';
 
 function extractSessionMeta(req: Request, deviceLabel?: string) {
   const ua = req.headers['user-agent'];
@@ -46,10 +53,30 @@ export async function verifyOtp(req: Request, res: Response, next: NextFunction)
 
 export async function refreshSession(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const body = req.body as RefreshSessionInput;
-    const data = await authService.refreshSession(body.refreshToken, extractSessionMeta(req));
+    const body = (req.body ?? {}) as RefreshSessionInput;
+    const cookieToken = getAdminRefreshCookie(req);
+    const token = body.refreshToken || cookieToken;
+    if (!token) {
+      throw new AppError('Refresh token is required.', 401, 'REFRESH_TOKEN_MISSING');
+    }
+    const data = await authService.refreshSession(token, extractSessionMeta(req));
+    if (cookieToken) {
+      setAdminRefreshCookie(res, data.refreshToken);
+      res.json({
+        success: true,
+        data: {
+          accessToken: data.accessToken,
+          sessionId: data.sessionId,
+          cookieMode: true,
+        },
+      });
+      return;
+    }
     res.json({ success: true, data });
   } catch (err) {
+    if (getAdminRefreshCookie(req)) {
+      clearAdminRefreshCookie(res);
+    }
     next(err);
   }
 }
@@ -58,6 +85,7 @@ export async function logout(req: Request, res: Response, next: NextFunction): P
   try {
     const body = req.body as LogoutInput;
     const data = await authService.logoutSession(req.user!.id, req.user!.sessionId, body.allDevices);
+    clearAdminRefreshCookie(res);
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -72,7 +100,16 @@ export async function adminLogin(req: Request, res: Response, next: NextFunction
       body.password,
       extractSessionMeta(req, body.deviceLabel)
     );
-    res.json({ success: true, data });
+    setAdminRefreshCookie(res, data.refreshToken);
+    res.json({
+      success: true,
+      data: {
+        accessToken: data.accessToken,
+        sessionId: data.sessionId,
+        admin: data.admin,
+        authMode: 'httponly_refresh_cookie',
+      },
+    });
   } catch (err) {
     next(err);
   }
@@ -122,7 +159,36 @@ export async function adminAuthPing(req: Request, res: Response): Promise<void> 
     data: {
       adminId: req.user!.id,
       email: req.user!.email,
+      phoneNumber: req.user!.phoneNumber,
       role: req.user!.role,
     },
   });
+}
+
+export async function listSessions(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await authService.listActiveSessions(req.user!.id, req.user!.sessionId);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function changeAdminPassword(
+  req: Request,
+  res: Response,
+  next: NextFunction
+): Promise<void> {
+  try {
+    const body = req.body as AdminChangePasswordInput;
+    const data = await authService.changeAdminPassword(
+      req.user!.id,
+      req.user!.sessionId,
+      body.currentPassword,
+      body.newPassword
+    );
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
 }

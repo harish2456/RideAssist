@@ -5,13 +5,14 @@ import { requireRole } from '../middleware/rbac';
 import { authRateLimiter } from '../middleware/rateLimit';
 import { validateBody } from '../middleware/validate';
 import {
-  adminLoginSchema,
-  driverProfileSchema,
-  fcmTokenSchema,
-  logoutSchema,
-  refreshSessionSchema,
-  requestOtpSchema,
-  verifyOtpSchema,
+    adminChangePasswordSchema,
+    adminLoginSchema,
+    driverProfileSchema,
+    fcmTokenSchema,
+    logoutSchema,
+    refreshSessionSchema,
+    requestOtpSchema,
+    verifyOtpSchema,
 } from '../models/authSchemas';
 
 const router = Router();
@@ -28,8 +29,17 @@ router.put('/profile', requireAuth, validateBody(driverProfileSchema), authContr
 router.post('/fcm-token', requireAuth, validateBody(fcmTokenSchema), authController.updateFcmToken);
 router.post('/logout', requireAuth, validateBody(logoutSchema), authController.logout);
 router.delete('/account', requireAuth, authController.deleteAccount);
+router.get('/sessions', requireAuth, authController.listSessions);
 
-// RBAC verification endpoint for admin session checks
+// RBAC verification & password endpoints for admin sessions
 router.get('/admin/me', requireAuth, requireRole('admin', 'super_admin'), authController.adminAuthPing);
+router.post(
+    '/admin/change-password',
+    requireAuth,
+    requireRole('admin', 'super_admin'),
+    validateBody(adminChangePasswordSchema),
+    authController.changeAdminPassword
+);
 
 export default router;
+

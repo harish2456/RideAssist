@@ -13,7 +13,15 @@ export const verifyOtpSchema = z.object({
 });
 
 export const refreshSessionSchema = z.object({
-  refreshToken: z.string().min(20),
+  refreshToken: z.string().min(20).optional(),
+});
+
+export const adminChangePasswordSchema = z.object({
+  currentPassword: z.string().min(8).max(128),
+  newPassword: z
+    .string()
+    .min(10, 'New password must be at least 10 characters.')
+    .max(128),
 });
 
 export const logoutSchema = z.object({
@@ -43,6 +51,7 @@ export const fcmTokenSchema = z.object({
 export type RequestOtpInput = z.infer<typeof requestOtpSchema>;
 export type VerifyOtpInput = z.infer<typeof verifyOtpSchema>;
 export type RefreshSessionInput = z.infer<typeof refreshSessionSchema>;
+export type AdminChangePasswordInput = z.infer<typeof adminChangePasswordSchema>;
 export type LogoutInput = z.infer<typeof logoutSchema>;
 export type AdminLoginInput = z.infer<typeof adminLoginSchema>;
 export type DriverProfileInput = z.infer<typeof driverProfileSchema>;

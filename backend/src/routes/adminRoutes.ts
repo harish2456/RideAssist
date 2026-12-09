@@ -4,8 +4,10 @@ import { requireAuth } from '../middleware/auth';
 import { requireRole } from '../middleware/rbac';
 import { validateBody } from '../middleware/validate';
 import {
+  adminCreateAdminUserSchema,
   adminRefundSchema,
   adminRespondTicketSchema,
+  adminToggleAdminUserSchema,
   adminToggleDriverSchema,
   adminUpdatePlatformSchema,
   adminUpdateSubscriptionSchema,
@@ -16,7 +18,9 @@ const router = Router();
 router.use(requireAuth, requireRole('admin', 'super_admin'));
 
 router.get('/overview', adminController.getOverview);
+
 router.get('/drivers', adminController.listDrivers);
+router.get('/drivers/:userId', adminController.getDriverDetail);
 router.patch(
   '/drivers/:userId/status',
   validateBody(adminToggleDriverSchema),
@@ -31,11 +35,15 @@ router.patch(
 );
 
 router.get('/payments', adminController.listPayments);
+router.get('/payments/:transactionId', adminController.getPaymentDetail);
 router.post(
   '/payments/:transactionId/refund',
+  requireRole('super_admin'),
   validateBody(adminRefundSchema),
   adminController.refundPayment
 );
+
+router.get('/ride-activity', adminController.listRideActivity);
 
 router.get('/platforms', adminController.listPlatforms);
 router.patch(
@@ -49,6 +57,21 @@ router.patch(
   '/support-tickets/:ticketId',
   validateBody(adminRespondTicketSchema),
   adminController.respondSupportTicket
+);
+
+// Super-admin-only admin account management
+router.get('/admin-users', requireRole('super_admin'), adminController.listAdminUsers);
+router.post(
+  '/admin-users',
+  requireRole('super_admin'),
+  validateBody(adminCreateAdminUserSchema),
+  adminController.createAdminUser
+);
+router.patch(
+  '/admin-users/:adminId/status',
+  requireRole('super_admin'),
+  validateBody(adminToggleAdminUserSchema),
+  adminController.toggleAdminUserStatus
 );
 
 export default router;
