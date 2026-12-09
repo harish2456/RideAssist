@@ -1,0 +1,170 @@
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
+import { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
+import { env } from './env';
+import { DbRlsContext, getDbContext } from './requestContext';
+import { logger } from '../utils/logger';
+
+export interface QueryExecutor {
+  query: <T extends QueryResultRow = QueryResultRow>(
+    text: string,
+    params?: unknown[]
+  ) => Promise<QueryResult<T>>;
+}
+
+let pool: Pool | null = null;
+let ready = false;
+
+export function isUsingInMemoryDb(): boolean {
+  return env.NODE_ENV === 'test' || env.USE_IN_MEMORY_DB;
+}
+
+async function createPool(): Promise<Pool> {
+  if (isUsingInMemoryDb()) {
+    const { newDb, DataType } = await import('pg-mem');
+    const mem = newDb({ autoCreateForeignKeyIndices: true });
+    mem.public.registerFunction({
+      name: 'gen_random_uuid',
+      returns: DataType.uuid,
+      implementation: () => crypto.randomUUID(),
+      impure: true,
+    });
+    const pgAdapter = mem.adapters.createPg();
+    const MemPool = pgAdapter.Pool as unknown as typeof Pool;
+    logger.info('Initialized hermetic PostgreSQL pg-mem engine for test mode');
+    return new MemPool();
+  }
+
+  const realPool = new Pool({
+    connectionString: env.DATABASE_URL,
+    ssl: env.DB_SSL ? { rejectUnauthorized: env.DB_SSL_REJECT_UNAUTHORIZED } : undefined,
+    max: 20,
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
+  });
+
+  realPool.on('error', (err) => {
+    logger.error('PostgreSQL pool error', { error: err.message });
+  });
+
+  return realPool;
+}
+
+export async function getPool(): Promise<Pool> {
+  if (!pool) {
+    pool = await createPool();
+  }
+  return pool;
+}
+
+export async function applyTransactionRlsContext(
+  client: QueryExecutor,
+  explicitCtx?: DbRlsContext
+): Promise<void> {
+  if (isUsingInMemoryDb()) return;
+  const ctx = explicitCtx ?? getDbContext();
+  if (!ctx) return;
+
+  if (env.DB_ENFORCE_RLS && /^[a-z_][a-z0-9_]*$/i.test(env.DB_RLS_ROLE)) {
+    await client.query(`SET LOCAL ROLE ${env.DB_RLS_ROLE}`);
+  }
+  await client.query(`SELECT set_config('app.current_user_id', $1, true)`, [ctx.userId ?? '']);
+  await client.query(`SELECT set_config('app.current_user_role', $1, true)`, [ctx.role]);
+}
+
+export async function withTransaction<T>(
+  fn: (client: QueryExecutor) => Promise<T>,
+  rlsCtx?: DbRlsContext
+): Promise<T> {
+  const p = await getPool();
+  const client: PoolClient = await p.connect();
+  try {
+    await client.query('BEGIN');
+    await applyTransactionRlsContext(client, rlsCtx);
+    const result = await fn(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (err) {
+    await client.query('ROLLBACK');
+    throw err;
+  } finally {
+    client.release();
+  }
+}
+
+export async function query<T extends QueryResultRow = QueryResultRow>(
+  text: string,
+  params?: unknown[],
+  rlsCtx?: DbRlsContext
+): Promise<QueryResult<T>> {
+  const ctx = rlsCtx ?? getDbContext();
+  if (!isUsingInMemoryDb() && ctx) {
+    return withTransaction((client) => client.query<T>(text, params), ctx);
+  }
+  const p = await getPool();
+  return p.query<T>(text, params);
+}
+
+function adaptSchemaSqlForPgMem(sql: string): string {
+  // Strip pgcrypto extension & PL/pgSQL trigger definitions (unsupported by pg-mem, executed verbatim on PostgreSQL/Supabase)
+  const triggerMarker = '-- Updated-at trigger function';
+  const idx = sql.indexOf(triggerMarker);
+  const body = idx >= 0 ? sql.slice(0, idx) : sql;
+  return body
+    .replace(/CREATE EXTENSION IF NOT EXISTS "pgcrypto";/gi, '')
+    .replace(/CREATE UNIQUE INDEX IF NOT EXISTS uq_users_active_email[\s\S]*?;/gi, '');
+}
+
+export async function runMigrations(): Promise<string[]> {
+  const p = await getPool();
+  const migrationsDir = path.resolve(__dirname, '../../migrations');
+  const inMem = isUsingInMemoryDb();
+
+  const migrationFiles = inMem
+    ? ['001_initial_schema.sql', '003_seed_data.sql']
+    : ['001_initial_schema.sql', '002_rls_policies.sql', '003_seed_data.sql'];
+
+  const applied: string[] = [];
+
+  for (const file of migrationFiles) {
+    const fullPath = path.join(migrationsDir, file);
+    let sql = fs.readFileSync(fullPath, 'utf8');
+    if (inMem) {
+      sql = adaptSchemaSqlForPgMem(sql);
+    }
+    await p.query(sql);
+    await p.query(
+      `INSERT INTO schema_migrations (version) VALUES ($1) ON CONFLICT (version) DO NOTHING`,
+      [file]
+    );
+    applied.push(file);
+    logger.info('Applied database migration', { version: file });
+  }
+
+  ready = true;
+  return applied;
+}
+
+export async function ensureDatabaseReady(): Promise<void> {
+  if (ready) return;
+  if (isUsingInMemoryDb()) {
+    await runMigrations();
+  } else {
+    const p = await getPool();
+    await p.query('SELECT 1');
+    ready = true;
+  }
+}
+
+export async function resetTestDatabase(): Promise<void> {
+  if (!isUsingInMemoryDb()) {
+    throw new Error('resetTestDatabase may only be called in test/in-memory mode.');
+  }
+  if (pool) {
+    await pool.end().catch(() => undefined);
+  }
+  pool = null;
+  ready = false;
+  await runMigrations();
+}

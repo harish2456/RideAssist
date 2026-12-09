@@ -1,0 +1,49 @@
+import { z } from 'zod';
+
+export const requestOtpSchema = z.object({
+  phoneNumber: z.string().min(10).max(24),
+  purpose: z.enum(['login', 'register']).default('login'),
+});
+
+export const verifyOtpSchema = z.object({
+  phoneNumber: z.string().min(10).max(24),
+  otp: z.string().regex(/^\d{6}$/, 'OTP must be a 6-digit code'),
+  purpose: z.enum(['login', 'register']).default('login'),
+  deviceLabel: z.string().max(120).optional(),
+});
+
+export const refreshSessionSchema = z.object({
+  refreshToken: z.string().min(20),
+});
+
+export const logoutSchema = z.object({
+  allDevices: z.boolean().optional().default(false),
+});
+
+export const adminLoginSchema = z.object({
+  email: z.string().email(),
+  password: z.string().min(8).max(128),
+  deviceLabel: z.string().max(120).optional(),
+});
+
+export const driverProfileSchema = z.object({
+  fullName: z.string().trim().min(2).max(120),
+  city: z.string().trim().min(2).max(80),
+  vehicleType: z.enum(['auto', 'bike', 'cab_mini', 'cab_sedan', 'cab_suv', 'ev', 'other']),
+  vehicleNumber: z.string().trim().max(30).optional().nullable(),
+  email: z.string().trim().email().optional().or(z.literal('')),
+  preferredLanguage: z.string().trim().min(2).max(16).optional(),
+  preferredPlatformSlugs: z.array(z.string().min(1).max(40)).max(10).optional(),
+});
+
+export const fcmTokenSchema = z.object({
+  fcmToken: z.string().min(10).max(512),
+});
+
+export type RequestOtpInput = z.infer<typeof requestOtpSchema>;
+export type VerifyOtpInput = z.infer<typeof verifyOtpSchema>;
+export type RefreshSessionInput = z.infer<typeof refreshSessionSchema>;
+export type LogoutInput = z.infer<typeof logoutSchema>;
+export type AdminLoginInput = z.infer<typeof adminLoginSchema>;
+export type DriverProfileInput = z.infer<typeof driverProfileSchema>;
+export type FcmTokenInput = z.infer<typeof fcmTokenSchema>;

@@ -1,0 +1,860 @@
+import crypto from 'crypto';
+import { query, QueryExecutor, withTransaction } from '../config/database';
+import { env } from '../config/env';
+import { getSupabaseAdminClient } from '../config/supabase';
+import {
+  generateSixDigitOtp,
+  hashOtp,
+  hashPhoneNumber,
+  hashRefreshToken,
+  normalizeIndianPhone,
+  timingSafeEqualHex,
+  verifyPassword,
+} from '../utils/crypto';
+import { AppError } from '../utils/errors';
+import { signAccessToken, signRefreshToken, UserRole, verifyRefreshToken } from '../utils/jwt';
+import { logger } from '../utils/logger';
+import { DriverProfileInput } from '../models/authSchemas';
+import { dispatchOtpCode } from './smsProvider';
+
+export interface SessionMeta {
+  deviceLabel?: string;
+  userAgent?: string;
+  ipAddress?: string;
+}
+
+const REFRESH_TTL_MS = 30 * 24 * 3600 * 1000;
+
+async function createSessionTokens(
+  client: QueryExecutor,
+  user: { id: string; phoneNumber: string; role: UserRole },
+  meta: SessionMeta
+): Promise<{ sessionId: string; accessToken: string; refreshToken: string }> {
+  const sessionId = crypto.randomUUID();
+  const refreshToken = signRefreshToken({
+    sub: user.id,
+    sid: sessionId,
+    role: user.role,
+  });
+  const refreshHash = hashRefreshToken(refreshToken);
+  const expiresAt = new Date(Date.now() + REFRESH_TTL_MS);
+
+  await client.query(
+    `INSERT INTO user_sessions (id, user_id, refresh_token_hash, device_label, user_agent, ip_address, expires_at)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)`,
+    [
+      sessionId,
+      user.id,
+      refreshHash,
+      meta.deviceLabel ?? null,
+      meta.userAgent?.slice(0, 255) ?? null,
+      meta.ipAddress?.slice(0, 64) ?? null,
+      expiresAt,
+    ]
+  );
+
+  const accessToken = signAccessToken({
+    sub: user.id,
+    sid: sessionId,
+    phoneNumber: user.phoneNumber,
+    role: user.role,
+  });
+
+  return { sessionId, accessToken, refreshToken };
+}
+
+async function seedDriverDefaults(client: QueryExecutor, userId: string): Promise<void> {
+  const pref = await client.query<{ id: string }>(
+    'SELECT id FROM ride_preferences WHERE user_id = $1 LIMIT 1',
+    [userId]
+  );
+  if (pref.rows.length === 0) {
+    await client.query(
+      `INSERT INTO ride_preferences (user_id, minimum_fare_inr, assistant_active, floating_overlay_enabled)
+       VALUES ($1, 200, FALSE, FALSE)`,
+      [userId]
+    );
+  }
+
+  const platforms = await client.query<{ id: string; slug: string }>(
+    'SELECT id, slug FROM supported_platforms WHERE is_active = TRUE'
+  );
+  for (const p of platforms.rows) {
+    const existing = await client.query<{ id: string }>(
+      'SELECT id FROM user_platform_preferences WHERE user_id = $1 AND platform_id = $2 LIMIT 1',
+      [userId, p.id]
+    );
+    if (existing.rows.length === 0) {
+      const enabledByDefault = ['uber', 'rapido', 'namma_yatri'].includes(p.slug);
+      await client.query(
+        `INSERT INTO user_platform_preferences (user_id, platform_id, is_enabled, notification_permission_granted, connection_status)
+         VALUES ($1, $2, $3, FALSE, $4)`,
+        [userId, p.id, enabledByDefault, enabledByDefault ? 'not_connected' : 'disabled']
+      );
+    }
+  }
+}
+
+async function provisionOneTimeFreeTrial(
+  client: QueryExecutor,
+  userId: string,
+  phoneHash: string
+): Promise<boolean> {
+  // Check whether this phone number has EVER redeemed a free trial (prevents delete & re-register abuse)
+  const redeemed = await client.query<{ id: string }>(
+    'SELECT id FROM trial_redemptions WHERE phone_hash = $1 LIMIT 1',
+    [phoneHash]
+  );
+  if (redeemed.rows.length > 0) {
+    return false;
+  }
+
+  const planRes = await client.query<{ id: string; duration_hours: number }>(
+    `SELECT id, duration_hours FROM subscription_plans WHERE code = 'free_trial_24h' AND is_active = TRUE LIMIT 1`
+  );
+  const trialPlan = planRes.rows[0];
+  if (!trialPlan) {
+    throw new AppError('Free trial plan is not configured.', 500, 'TRIAL_PLAN_MISSING');
+  }
+
+  const now = new Date();
+  const expiresAt = new Date(now.getTime() + Number(trialPlan.duration_hours) * 3600 * 1000);
+
+  await client.query(
+    `INSERT INTO trial_redemptions (phone_hash, first_user_id, redeemed_at)
+     VALUES ($1, $2, $3)`,
+    [phoneHash, userId, now]
+  );
+
+  await client.query(
+    `INSERT INTO user_subscriptions (user_id, plan_id, plan_code, status, starts_at, expires_at, auto_renew, renewal_consent_granted)
+     VALUES ($1, $2, 'free_trial_24h', 'trial', $3, $4, FALSE, FALSE)`,
+    [userId, trialPlan.id, now, expiresAt]
+  );
+
+  return true;
+}
+
+async function getSubscriptionSummary(client: QueryExecutor, userId: string) {
+  const res = await client.query<{
+    id: string;
+    plan_code: string;
+    plan_name: string;
+    billing_cycle: string;
+    status: string;
+    starts_at: Date;
+    expires_at: Date;
+  }>(
+    `SELECT us.id, us.plan_code, sp.name AS plan_name, sp.billing_cycle, us.status, us.starts_at, us.expires_at
+     FROM user_subscriptions us
+     JOIN subscription_plans sp ON sp.id = us.plan_id
+     WHERE us.user_id = $1
+     ORDER BY us.created_at DESC
+     LIMIT 1`,
+    [userId]
+  );
+
+  const row = res.rows[0];
+  const now = Date.now();
+
+  if (!row) {
+    return {
+      subscriptionId: null,
+      planCode: 'none',
+      planName: 'No Active Plan',
+      status: 'expired',
+      hasAccess: false,
+      remainingSeconds: 0,
+      startsAt: null,
+      expiresAt: null,
+    };
+  }
+
+  const expiresMs = new Date(row.expires_at).getTime();
+  const remainingSeconds = Math.max(0, Math.floor((expiresMs - now) / 1000));
+  const effectiveStatus =
+    (row.status === 'trial' || row.status === 'active') && remainingSeconds <= 0
+      ? 'expired'
+      : row.status;
+
+  return {
+    subscriptionId: row.id,
+    planCode: row.plan_code,
+    planName: row.plan_name,
+    status: effectiveStatus,
+    hasAccess: (effectiveStatus === 'trial' || effectiveStatus === 'active') && remainingSeconds > 0,
+    remainingSeconds,
+    startsAt: new Date(row.starts_at).toISOString(),
+    expiresAt: new Date(row.expires_at).toISOString(),
+  };
+}
+
+export async function requestOtp(rawPhone: string, purpose: 'login' | 'register') {
+  const phoneNumber = normalizeIndianPhone(rawPhone);
+
+  // Never allow admin/super_admin accounts to authenticate via the driver OTP flow
+  const existingUser = await query<{ id: string; role: UserRole; is_active: boolean }>(
+    `SELECT id, role, is_active FROM users WHERE phone_number = $1 AND deleted_at IS NULL LIMIT 1`,
+    [phoneNumber],
+    { role: 'system_auth' }
+  );
+
+  if (existingUser.rows[0]) {
+    if (existingUser.rows[0].role !== 'driver') {
+      throw new AppError(
+        'Administrator accounts must sign in using email and password.',
+        403,
+        'ADMIN_OTP_FORBIDDEN'
+      );
+    }
+    if (!existingUser.rows[0].is_active) {
+      throw new AppError('This account has been suspended. Contact support.', 403, 'ACCOUNT_SUSPENDED');
+    }
+  }
+
+  // Enforce lockout and per-phone resend cooldown
+  const latestOtp = await query<{
+    created_at: Date;
+    locked_until: Date | null;
+    consumed_at: Date | null;
+  }>(
+    `SELECT created_at, locked_until, consumed_at
+     FROM otp_verifications
+     WHERE phone_number = $1
+     ORDER BY created_at DESC
+     LIMIT 1`,
+    [phoneNumber],
+    { role: 'system_auth' }
+  );
+
+  const prev = latestOtp.rows[0];
+  if (prev?.locked_until && new Date(prev.locked_until).getTime() > Date.now()) {
+    const retryAfterSec = Math.ceil((new Date(prev.locked_until).getTime() - Date.now()) / 1000);
+    throw new AppError(
+      'Too many failed OTP attempts. Please try again later.',
+      429,
+      'OTP_ACCOUNT_LOCKED',
+      { retryAfterSeconds: retryAfterSec }
+    );
+  }
+
+  if (prev && !prev.consumed_at && env.OTP_RESEND_COOLDOWN_SECONDS > 0) {
+    const elapsedSec = (Date.now() - new Date(prev.created_at).getTime()) / 1000;
+    if (elapsedSec < env.OTP_RESEND_COOLDOWN_SECONDS) {
+      const waitSec = Math.ceil(env.OTP_RESEND_COOLDOWN_SECONDS - elapsedSec);
+      throw new AppError(
+        `Please wait ${waitSec} seconds before requesting another OTP.`,
+        429,
+        'OTP_RESEND_COOLDOWN',
+        { retryAfterSeconds: waitSec }
+      );
+    }
+  }
+
+  const otpCode = generateSixDigitOtp();
+  const otpHash = hashOtp(phoneNumber, purpose, otpCode);
+  const expiresAt = new Date(Date.now() + env.OTP_TTL_SECONDS * 1000);
+
+  await query(
+    `INSERT INTO otp_verifications (phone_number, purpose, otp_hash, attempts, max_attempts, expires_at)
+     VALUES ($1, $2, $3, 0, $4, $5)`,
+    [phoneNumber, purpose, otpHash, env.OTP_MAX_ATTEMPTS, expiresAt],
+    { role: 'system_auth' }
+  );
+
+  const dispatch = await dispatchOtpCode(phoneNumber, otpCode);
+
+  return {
+    phoneNumber,
+    purpose,
+    isExistingDriver: Boolean(existingUser.rows[0]),
+    expiresInSeconds: env.OTP_TTL_SECONDS,
+    provider: dispatch.provider,
+    ...(dispatch.devOtp ? { devOtp: dispatch.devOtp } : {}),
+  };
+}
+
+export async function verifyOtp(
+  rawPhone: string,
+  otpCode: string,
+  purpose: 'login' | 'register',
+  meta: SessionMeta
+) {
+  const phoneNumber = normalizeIndianPhone(rawPhone);
+  const phoneHash = hashPhoneNumber(phoneNumber);
+
+  // Supabase Phone Auth single source of truth when OTP_MODE=supabase
+  if (env.OTP_MODE === 'supabase') {
+    const supabase = getSupabaseAdminClient();
+    if (!supabase) {
+      throw new AppError('Supabase Auth is not configured.', 500, 'OTP_PROVIDER_UNCONFIGURED');
+    }
+    const { error } = await supabase.auth.verifyOtp({
+      phone: phoneNumber,
+      token: otpCode,
+      type: 'sms',
+    });
+    if (error) {
+      throw new AppError('Invalid or expired OTP code.', 400, 'INVALID_OTP');
+    }
+  } else {
+    // Verify OTP outside final user tx so failed attempt increments & lockouts ALWAYS commit
+    const otpRes = await query<{
+      id: string;
+      otp_hash: string;
+      attempts: number;
+      max_attempts: number;
+      expires_at: Date;
+      consumed_at: Date | null;
+      locked_until: Date | null;
+    }>(
+      `SELECT id, otp_hash, attempts, max_attempts, expires_at, consumed_at, locked_until
+       FROM otp_verifications
+       WHERE phone_number = $1 AND purpose = $2 AND consumed_at IS NULL
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [phoneNumber, purpose],
+      { role: 'system_auth' }
+    );
+
+    const otpRow = otpRes.rows[0];
+    if (!otpRow) {
+      throw new AppError('No active OTP found for this phone and action. Request a new code.', 400, 'OTP_NOT_FOUND');
+    }
+    if (otpRow.locked_until && new Date(otpRow.locked_until).getTime() > Date.now()) {
+      throw new AppError('Account temporarily locked due to failed OTP attempts.', 429, 'OTP_ACCOUNT_LOCKED');
+    }
+    if (new Date(otpRow.expires_at).getTime() <= Date.now()) {
+      await query(
+        'UPDATE otp_verifications SET consumed_at = NOW() WHERE id = $1',
+        [otpRow.id],
+        { role: 'system_auth' }
+      );
+      throw new AppError('OTP has expired. Please request a new verification code.', 400, 'OTP_EXPIRED');
+    }
+
+    const expectedHash = hashOtp(phoneNumber, purpose, otpCode);
+    const matched = timingSafeEqualHex(expectedHash, otpRow.otp_hash);
+
+    if (!matched) {
+      const nextAttempts = Number(otpRow.attempts) + 1;
+      const reachedLimit = nextAttempts >= Number(otpRow.max_attempts);
+      const lockedUntil = reachedLimit ? new Date(Date.now() + env.OTP_LOCKOUT_SECONDS * 1000) : null;
+
+      await query(
+        `UPDATE otp_verifications
+         SET attempts = $1,
+             locked_until = COALESCE($2, locked_until),
+             consumed_at = CASE WHEN $3 THEN NOW() ELSE consumed_at END
+         WHERE id = $4`,
+        [nextAttempts, lockedUntil, reachedLimit, otpRow.id],
+        { role: 'system_auth' }
+      );
+
+      if (reachedLimit) {
+        throw new AppError(
+          'Maximum OTP verification attempts exceeded. Please try again later.',
+          429,
+          'OTP_ACCOUNT_LOCKED'
+        );
+      }
+
+      throw new AppError('Incorrect OTP code. Please try again.', 400, 'INVALID_OTP', {
+        attemptsRemaining: Number(otpRow.max_attempts) - nextAttempts,
+      });
+    }
+
+    await query(
+      'UPDATE otp_verifications SET consumed_at = NOW() WHERE id = $1',
+      [otpRow.id],
+      { role: 'system_auth' }
+    );
+  }
+
+  return withTransaction(async (client) => {
+    const existingRes = await client.query<{
+      id: string;
+      phone_number: string;
+      email: string | null;
+      role: UserRole;
+      is_active: boolean;
+    }>(
+      `SELECT id, phone_number, email, role, is_active
+       FROM users
+       WHERE phone_number = $1 AND deleted_at IS NULL
+       LIMIT 1`,
+      [phoneNumber]
+    );
+
+    let user = existingRes.rows[0];
+    let isNewUser = false;
+
+    if (user) {
+      if (user.role !== 'driver') {
+        throw new AppError(
+          'Administrator accounts cannot authenticate via driver OTP.',
+          403,
+          'ADMIN_OTP_FORBIDDEN'
+        );
+      }
+      if (!user.is_active) {
+        throw new AppError('This account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
+      }
+      await client.query(
+        `UPDATE users SET is_phone_verified = TRUE, last_login_at = NOW(), updated_at = NOW() WHERE id = $1`,
+        [user.id]
+      );
+    } else {
+      isNewUser = true;
+      const inserted = await client.query<{
+        id: string;
+        phone_number: string;
+        email: string | null;
+        role: UserRole;
+        is_active: boolean;
+      }>(
+        `INSERT INTO users (phone_number, phone_hash, role, is_phone_verified, is_active, last_login_at)
+         VALUES ($1, $2, 'driver', TRUE, TRUE, NOW())
+         RETURNING id, phone_number, email, role, is_active`,
+        [phoneNumber, phoneHash]
+      );
+      user = inserted.rows[0];
+    }
+
+    const trialGranted = await provisionOneTimeFreeTrial(client, user.id, phoneHash);
+    await seedDriverDefaults(client, user.id);
+
+    const tokens = await createSessionTokens(
+      client,
+      { id: user.id, phoneNumber: user.phone_number, role: user.role },
+      meta
+    );
+
+    const profileRes = await client.query<{
+      full_name: string;
+      city: string;
+      vehicle_type: string;
+      vehicle_number: string | null;
+      preferred_language: string;
+      profile_completed: boolean;
+    }>(
+      `SELECT full_name, city, vehicle_type, vehicle_number, preferred_language, profile_completed
+       FROM driver_profiles WHERE user_id = $1 LIMIT 1`,
+      [user.id]
+    );
+
+    const subscription = await getSubscriptionSummary(client, user.id);
+
+    logger.info('Driver OTP authentication succeeded', {
+      userId: user.id,
+      isNewUser,
+      trialGranted,
+    });
+
+    return {
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      sessionId: tokens.sessionId,
+      trialGranted,
+      user: {
+        id: user.id,
+        phoneNumber: user.phone_number,
+        email: user.email,
+        role: user.role,
+        isPhoneVerified: true,
+        profileCompleted: Boolean(profileRes.rows[0]?.profile_completed),
+        profile: profileRes.rows[0]
+          ? {
+              fullName: profileRes.rows[0].full_name,
+              city: profileRes.rows[0].city,
+              vehicleType: profileRes.rows[0].vehicle_type,
+              vehicleNumber: profileRes.rows[0].vehicle_number,
+              preferredLanguage: profileRes.rows[0].preferred_language,
+            }
+          : null,
+      },
+      subscription,
+    };
+  }, { role: 'system_auth' });
+}
+
+export async function refreshSession(refreshToken: string, meta: SessionMeta) {
+  let payload;
+  try {
+    payload = verifyRefreshToken(refreshToken);
+  } catch {
+    throw new AppError('Invalid or expired refresh token.', 401, 'INVALID_REFRESH_TOKEN');
+  }
+
+  const tokenHash = hashRefreshToken(refreshToken);
+
+  return withTransaction(async (client) => {
+    const sessionRes = await client.query<{
+      id: string;
+      user_id: string;
+      expires_at: Date;
+      revoked_at: Date | null;
+      replaced_by_session_id: string | null;
+      phone_number: string;
+      role: UserRole;
+      is_active: boolean;
+      deleted_at: Date | null;
+    }>(
+      `SELECT s.id, s.user_id, s.expires_at, s.revoked_at, s.replaced_by_session_id,
+              u.phone_number, u.role, u.is_active, u.deleted_at
+       FROM user_sessions s
+       JOIN users u ON u.id = s.user_id
+       WHERE s.id = $1 AND s.refresh_token_hash = $2
+       LIMIT 1`,
+      [payload.sid, tokenHash]
+    );
+
+    const session = sessionRes.rows[0];
+    if (!session) {
+      throw new AppError('Refresh session not found.', 401, 'SESSION_NOT_FOUND');
+    }
+
+    // Reuse detection: if an already-rotated token is presented again, revoke all active user sessions
+    if (session.replaced_by_session_id) {
+      await client.query(
+        `UPDATE user_sessions SET revoked_at = NOW(), updated_at = NOW()
+         WHERE user_id = $1 AND revoked_at IS NULL`,
+        [session.user_id]
+      );
+      logger.warn('Refresh token replay detected; revoked all sessions for user', {
+        userId: session.user_id,
+      });
+      throw new AppError(
+        'Refresh token reuse detected. All sessions have been revoked for security.',
+        401,
+        'REFRESH_TOKEN_REUSED'
+      );
+    }
+
+    if (session.deleted_at) {
+      throw new AppError('Account has been deleted.', 401, 'ACCOUNT_DELETED');
+    }
+    if (!session.is_active) {
+      throw new AppError('Account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
+    }
+    if (session.revoked_at || new Date(session.expires_at).getTime() <= Date.now()) {
+      throw new AppError('Refresh session expired or revoked.', 401, 'SESSION_REVOKED');
+    }
+
+    const rotated = await createSessionTokens(
+      client,
+      { id: session.user_id, phoneNumber: session.phone_number, role: session.role },
+      meta
+    );
+
+    await client.query(
+      `UPDATE user_sessions
+       SET revoked_at = NOW(), replaced_by_session_id = $1, updated_at = NOW()
+       WHERE id = $2`,
+      [rotated.sessionId, session.id]
+    );
+
+    return {
+      accessToken: rotated.accessToken,
+      refreshToken: rotated.refreshToken,
+      sessionId: rotated.sessionId,
+    };
+  }, { role: 'system_auth' });
+}
+
+export async function logoutSession(userId: string, sessionId: string, allDevices: boolean) {
+  if (allDevices) {
+    await query(
+      `UPDATE user_sessions SET revoked_at = NOW(), updated_at = NOW()
+       WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId],
+      { userId, role: 'system_auth' }
+    );
+  } else {
+    await query(
+      `UPDATE user_sessions SET revoked_at = NOW(), updated_at = NOW()
+       WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL`,
+      [sessionId, userId],
+      { userId, role: 'system_auth' }
+    );
+  }
+  return { loggedOut: true, allDevices };
+}
+
+export async function adminLogin(email: string, password: string, meta: SessionMeta) {
+  const normalizedEmail = email.trim().toLowerCase();
+
+  return withTransaction(async (client) => {
+    const res = await client.query<{
+      id: string;
+      phone_number: string;
+      email: string;
+      password_hash: string | null;
+      role: UserRole;
+      is_active: boolean;
+    }>(
+      `SELECT id, phone_number, email, password_hash, role, is_active
+       FROM users
+       WHERE LOWER(email) = $1 AND role IN ('admin', 'super_admin') AND deleted_at IS NULL
+       LIMIT 1`,
+      [normalizedEmail]
+    );
+
+    const admin = res.rows[0];
+    if (!admin || !admin.password_hash || !admin.is_active) {
+      throw new AppError('Invalid administrator credentials.', 401, 'INVALID_CREDENTIALS');
+    }
+
+    const valid = await verifyPassword(password, admin.password_hash);
+    if (!valid) {
+      throw new AppError('Invalid administrator credentials.', 401, 'INVALID_CREDENTIALS');
+    }
+
+    await client.query(
+      'UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1',
+      [admin.id]
+    );
+
+    const tokens = await createSessionTokens(
+      client,
+      { id: admin.id, phoneNumber: admin.phone_number, role: admin.role },
+      meta
+    );
+
+    return {
+      accessToken: tokens.accessToken,
+      refreshToken: tokens.refreshToken,
+      sessionId: tokens.sessionId,
+      admin: {
+        id: admin.id,
+        email: admin.email,
+        phoneNumber: admin.phone_number,
+        role: admin.role,
+      },
+    };
+  }, { role: 'system_auth' });
+}
+
+export async function getDriverAccount(userId: string) {
+  return withTransaction(async (client) => {
+    const userRes = await client.query<{
+      id: string;
+      phone_number: string;
+      email: string | null;
+      role: UserRole;
+      is_phone_verified: boolean;
+      created_at: Date;
+    }>(
+      `SELECT id, phone_number, email, role, is_phone_verified, created_at
+       FROM users WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
+      [userId]
+    );
+
+    const user = userRes.rows[0];
+    if (!user) {
+      throw new AppError('User account not found.', 404, 'USER_NOT_FOUND');
+    }
+
+    const profileRes = await client.query<{
+      full_name: string;
+      city: string;
+      vehicle_type: string;
+      vehicle_number: string | null;
+      preferred_language: string;
+      profile_completed: boolean;
+    }>(
+      `SELECT full_name, city, vehicle_type, vehicle_number, preferred_language, profile_completed
+       FROM driver_profiles WHERE user_id = $1 LIMIT 1`,
+      [userId]
+    );
+
+    const platformsRes = await client.query<{
+      slug: string;
+      name: string;
+      is_enabled: boolean;
+      connection_status: string;
+      notification_format_verified: boolean;
+    }>(
+      `SELECT sp.slug, sp.name, COALESCE(upp.is_enabled, FALSE) AS is_enabled,
+              COALESCE(upp.connection_status, 'not_connected') AS connection_status,
+              sp.notification_format_verified
+       FROM supported_platforms sp
+       LEFT JOIN user_platform_preferences upp
+         ON upp.platform_id = sp.id AND upp.user_id = $1
+       WHERE sp.is_active = TRUE
+       ORDER BY sp.display_order ASC`,
+      [userId]
+    );
+
+    const subscription = await getSubscriptionSummary(client, userId);
+
+    return {
+      id: user.id,
+      phoneNumber: user.phone_number,
+      email: user.email,
+      role: user.role,
+      isPhoneVerified: user.is_phone_verified,
+      createdAt: new Date(user.created_at).toISOString(),
+      profileCompleted: Boolean(profileRes.rows[0]?.profile_completed),
+      profile: profileRes.rows[0]
+        ? {
+            fullName: profileRes.rows[0].full_name,
+            city: profileRes.rows[0].city,
+            vehicleType: profileRes.rows[0].vehicle_type,
+            vehicleNumber: profileRes.rows[0].vehicle_number,
+            preferredLanguage: profileRes.rows[0].preferred_language,
+          }
+        : null,
+      preferredPlatforms: platformsRes.rows.map((p) => ({
+        slug: p.slug,
+        name: p.name,
+        isEnabled: Boolean(p.is_enabled),
+        connectionStatus: p.connection_status,
+        notificationFormatVerified: Boolean(p.notification_format_verified),
+      })),
+      subscription,
+    };
+  });
+}
+
+export async function upsertDriverProfile(userId: string, input: DriverProfileInput) {
+  await withTransaction(async (client) => {
+    if (input.email) {
+      await client.query(
+        'UPDATE users SET email = $1, updated_at = NOW() WHERE id = $2',
+        [input.email.toLowerCase(), userId]
+      );
+    }
+
+    const existing = await client.query<{ id: string }>(
+      'SELECT id FROM driver_profiles WHERE user_id = $1 LIMIT 1',
+      [userId]
+    );
+
+    if (existing.rows.length === 0) {
+      await client.query(
+        `INSERT INTO driver_profiles (user_id, full_name, city, vehicle_type, vehicle_number, preferred_language, profile_completed)
+         VALUES ($1, $2, $3, $4, $5, $6, TRUE)`,
+        [
+          userId,
+          input.fullName,
+          input.city,
+          input.vehicleType,
+          input.vehicleNumber || null,
+          input.preferredLanguage ?? 'en',
+        ]
+      );
+    } else {
+      await client.query(
+        `UPDATE driver_profiles
+         SET full_name = $1,
+             city = $2,
+             vehicle_type = $3,
+             vehicle_number = $4,
+             preferred_language = COALESCE($5, preferred_language),
+             profile_completed = TRUE,
+             updated_at = NOW()
+         WHERE user_id = $6`,
+        [
+          input.fullName,
+          input.city,
+          input.vehicleType,
+          input.vehicleNumber || null,
+          input.preferredLanguage ?? null,
+          userId,
+        ]
+      );
+    }
+
+    if (input.preferredPlatformSlugs) {
+      const platforms = await client.query<{ id: string; slug: string }>(
+        'SELECT id, slug FROM supported_platforms WHERE is_active = TRUE'
+      );
+      for (const p of platforms.rows) {
+        const enabled = input.preferredPlatformSlugs.includes(p.slug);
+        const pref = await client.query<{ id: string; notification_permission_granted: boolean }>(
+          'SELECT id, notification_permission_granted FROM user_platform_preferences WHERE user_id = $1 AND platform_id = $2 LIMIT 1',
+          [userId, p.id]
+        );
+        const nextStatus = !enabled
+          ? 'disabled'
+          : pref.rows[0]?.notification_permission_granted
+            ? 'notification_ready'
+            : 'not_connected';
+
+        if (pref.rows.length === 0) {
+          await client.query(
+            `INSERT INTO user_platform_preferences (user_id, platform_id, is_enabled, connection_status)
+             VALUES ($1, $2, $3, $4)`,
+            [userId, p.id, enabled, nextStatus]
+          );
+        } else {
+          await client.query(
+            `UPDATE user_platform_preferences
+             SET is_enabled = $1, connection_status = $2, updated_at = NOW()
+             WHERE id = $3`,
+            [enabled, nextStatus, pref.rows[0].id]
+          );
+        }
+      }
+    }
+  });
+
+  // Read committed state outside the write transaction
+  return getDriverAccount(userId);
+}
+
+export async function updateFcmToken(userId: string, fcmToken: string) {
+  await query(
+    'UPDATE users SET fcm_token = $1, updated_at = NOW() WHERE id = $2 AND deleted_at IS NULL',
+    [fcmToken, userId]
+  );
+  return { updated: true };
+}
+
+export async function deleteDriverAccount(userId: string) {
+  return withTransaction(async (client) => {
+    // Soft-delete & scrub PII while retaining restricted financial/trial audit links
+    const deletedPlaceholderPhone = `deleted_${userId.slice(0, 12)}`;
+    const res = await client.query<{ id: string }>(
+      `UPDATE users
+       SET phone_number = $1,
+           email = NULL,
+           fcm_token = NULL,
+           is_active = FALSE,
+           deleted_at = NOW(),
+           updated_at = NOW()
+       WHERE id = $2 AND deleted_at IS NULL
+       RETURNING id`,
+      [deletedPlaceholderPhone, userId]
+    );
+
+    if (res.rows.length === 0) {
+      throw new AppError('Account not found or already deleted.', 404, 'USER_NOT_FOUND');
+    }
+
+    await client.query(
+      `UPDATE driver_profiles
+       SET full_name = 'Deleted Driver', vehicle_number = NULL, updated_at = NOW()
+       WHERE user_id = $1`,
+      [userId]
+    );
+
+    await client.query(
+      `UPDATE ride_preferences
+       SET assistant_active = FALSE, floating_overlay_enabled = FALSE, updated_at = NOW()
+       WHERE user_id = $1`,
+      [userId]
+    );
+
+    await client.query(
+      `UPDATE user_sessions
+       SET revoked_at = NOW(), updated_at = NOW()
+       WHERE user_id = $1 AND revoked_at IS NULL`,
+      [userId]
+    );
+
+    logger.info('Soft-deleted driver account and revoked all sessions', { userId });
+    return { deleted: true };
+  }, { userId, role: 'system_auth' });
+}
