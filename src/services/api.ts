@@ -53,7 +53,10 @@ export async function initializeApiClient(): Promise<{ hasSession: boolean }> {
   if (isDevMode && savedUrl) {
     cachedBaseUrl = savedUrl.replace(/\/+$/, '');
   } else if (nativeConfig?.apiBaseUrl) {
-    cachedBaseUrl = nativeConfig.apiBaseUrl.replace(/\/+$/, '');
+    const candidate = nativeConfig.apiBaseUrl.replace(/\/+$/, '');
+    if (isDevMode || candidate.startsWith('https://')) {
+      cachedBaseUrl = candidate;
+    }
   }
 
   cachedAccessToken = tokens.accessToken;
@@ -62,6 +65,10 @@ export async function initializeApiClient(): Promise<{ hasSession: boolean }> {
 }
 
 export async function setApiBaseUrl(url: string): Promise<void> {
+  const isDevMode = typeof __DEV__ !== 'undefined' && __DEV__;
+  if (!isDevMode) {
+    return;
+  }
   cachedBaseUrl = url.replace(/\/+$/, '');
   await AsyncStorage.setItem(UI_PREF_KEYS.API_BASE_URL, cachedBaseUrl);
 }

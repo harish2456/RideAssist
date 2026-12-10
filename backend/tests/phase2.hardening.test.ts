@@ -393,5 +393,136 @@ describe('Phase 2 Hardening — Payment Integrity, Audit Trail, Session Revocati
 
     const appGradle = fs.readFileSync(path.join(repoRoot, 'android/app/build.gradle'), 'utf8');
     expect(appGradle).toContain('shrinkResources enableProguardInReleaseBuilds');
+
+    const mobileConfig = fs.readFileSync(path.join(repoRoot, 'src/constants/config.ts'), 'utf8');
+    expect(mobileConfig).toContain("https://api.rideassist.in/api/v1");
+  });
+
+  it('Section 9 E2E — Trial expiry, cancelled/failed payment retry, Yearly ₹1,999 purchase, partial refund retaining access, and full refund revoking entitlement', async () => {
+    const phone = '+919876541099';
+    const reg = await registerDriver(phone, 'QA Test Phone');
+    expect(reg.trialGranted).toBe(true);
+    expect(reg.subscription.status).toBe('trial');
+    expect(reg.subscription.hasAccess).toBe(true);
+    expect(reg.subscription.entitlement?.signature).toBeTruthy();
+
+    // 1. Re-login preserves the SAME trial record (never resets or grants a second trial)
+    const loginReq = await request(app)
+      .post('/api/v1/auth/request-otp')
+      .send({ phoneNumber: phone, purpose: 'login' });
+    const loginVer = await request(app)
+      .post('/api/v1/auth/verify-otp')
+      .send({ phoneNumber: phone, otp: loginReq.body.data.devOtp, purpose: 'login' });
+    expect(loginVer.status).toBe(200);
+    expect(loginVer.body.data.trialGranted).toBe(false);
+    expect(loginVer.body.data.subscription.subscriptionId).toBe(reg.subscription.subscriptionId);
+
+    // 2. Simulate trial expiration on backend -> entitlement immediately revoked (hasAccess=false)
+    await query(
+      `UPDATE user_subscriptions
+       SET starts_at = NOW() - INTERVAL '25 hours',
+           expires_at = NOW() - INTERVAL '1 hour'
+       WHERE id = $1`,
+      [reg.subscription.subscriptionId]
+    );
+    const expiredSub = await request(app)
+      .get('/api/v1/subscriptions/current')
+      .set('Authorization', `Bearer ${reg.accessToken}`);
+    expect(expiredSub.status).toBe(200);
+    expect(expiredSub.body.data.status).toBe('expired');
+    expect(expiredSub.body.data.hasAccess).toBe(false);
+    expect(expiredSub.body.data.entitlement.hasAccess).toBe(false);
+
+    // 3. Cancelled / failed Yearly ₹1,999 payment does NOT grant access
+    const failedOrderRes = await request(app)
+      .post('/api/v1/payments/create-order')
+      .set('Authorization', `Bearer ${reg.accessToken}`)
+      .send({ planCode: 'yearly_1999', explicitConsent: true, idempotencyKey: 'e2e_yearly_fail_1' });
+    expect(failedOrderRes.status).toBe(201);
+    expect(failedOrderRes.body.data.amountPaise).toBe(199900);
+    expect(failedOrderRes.body.data.currency).toBe('INR');
+
+    const failRec = await request(app)
+      .post('/api/v1/payments/failure')
+      .set('Authorization', `Bearer ${reg.accessToken}`)
+      .send({ razorpayOrderId: failedOrderRes.body.data.orderId, reason: 'User cancelled UPI checkout' });
+    expect(failRec.status).toBe(200);
+    expect(failRec.body.data.status).toBe('failed');
+
+    const stillExpired = await request(app)
+      .get('/api/v1/subscriptions/current')
+      .set('Authorization', `Bearer ${reg.accessToken}`);
+    expect(stillExpired.body.data.hasAccess).toBe(false);
+
+    // 4. Payment retry creates fresh Yearly ₹1,999 order -> server-verified capture activates 365-day plan
+    const retryOrderRes = await request(app)
+      .post('/api/v1/payments/create-order')
+      .set('Authorization', `Bearer ${reg.accessToken}`)
+      .send({ planCode: 'yearly_1999', explicitConsent: true, idempotencyKey: 'e2e_yearly_ok_2' });
+    expect(retryOrderRes.status).toBe(201);
+    const retryOrderId = retryOrderRes.body.data.orderId as string;
+    const retryTxId = retryOrderRes.body.data.transactionId as string;
+    const retryPayId = 'pay_p2_yearly_e2e_1';
+
+    mockPayments.set(retryPayId, {
+      id: retryPayId,
+      order_id: retryOrderId,
+      amount: 199900,
+      currency: 'INR',
+      status: 'captured',
+    });
+    const validSig = computeRazorpayOrderSignature(retryOrderId, retryPayId, TEST_KEY_SECRET);
+    const verifyRes = await request(app)
+      .post('/api/v1/payments/verify')
+      .set('Authorization', `Bearer ${reg.accessToken}`)
+      .send({ razorpayOrderId: retryOrderId, razorpayPaymentId: retryPayId, razorpaySignature: validSig });
+    expect(verifyRes.status).toBe(200);
+    expect(verifyRes.body.data.subscription.planCode).toBe('yearly_1999');
+    expect(verifyRes.body.data.subscription.status).toBe('active');
+    expect(verifyRes.body.data.subscription.hasAccess).toBe(true);
+    expect(verifyRes.body.data.subscription.remainingSeconds).toBeGreaterThan(360 * 24 * 3600);
+
+    // Duplicate callback replay is idempotent (alreadyProcessed=true, no duplicate subscription created)
+    const dupVerifyRes = await request(app)
+      .post('/api/v1/payments/verify')
+      .set('Authorization', `Bearer ${reg.accessToken}`)
+      .send({ razorpayOrderId: retryOrderId, razorpayPaymentId: retryPayId, razorpaySignature: validSig });
+    expect(dupVerifyRes.status).toBe(200);
+    expect(dupVerifyRes.body.data.alreadyProcessed).toBe(true);
+
+    // 5. Partial refund (₹500 / 50000 paise) keeps subscription active
+    const partRef = await initiateAdminRefund(retryTxId, 50000, 'Partial goodwill refund', undefined, 'ref_part_1');
+    expect(partRef.status).toBe('partially_refunded');
+    expect(partRef.subscriptionRevoked).toBe(false);
+    const afterPartSub = await request(app)
+      .get('/api/v1/subscriptions/current')
+      .set('Authorization', `Bearer ${reg.accessToken}`);
+    expect(afterPartSub.body.data.hasAccess).toBe(true);
+
+    // 6. Remaining refund (₹1,499 / 149900 paise) completes full refund and immediately revokes entitlement
+    const fullRef = await initiateAdminRefund(retryTxId, 149900, 'Final balance refund', undefined, 'ref_part_2');
+    expect(fullRef.status).toBe('refunded');
+    expect(fullRef.refundedAmountPaise).toBe(199900);
+    expect(fullRef.subscriptionRevoked).toBe(true);
+    const afterFullSub = await request(app)
+      .get('/api/v1/subscriptions/current')
+      .set('Authorization', `Bearer ${reg.accessToken}`);
+    expect(afterFullSub.body.data.status).toBe('refunded');
+    expect(afterFullSub.body.data.hasAccess).toBe(false);
+
+    // Over-refund rejected (409)
+    await expect(initiateAdminRefund(retryTxId, 100, 'Over-refund attempt')).rejects.toThrow();
+
+    // Payment & subscription histories remain consistent
+    const histRes = await request(app)
+      .get('/api/v1/payments/history')
+      .set('Authorization', `Bearer ${reg.accessToken}`);
+    expect(histRes.status).toBe(200);
+    expect(histRes.body.data.items).toHaveLength(2);
+    const subHistRes = await request(app)
+      .get('/api/v1/subscriptions/history')
+      .set('Authorization', `Bearer ${reg.accessToken}`);
+    expect(subHistRes.status).toBe(200);
+    expect(subHistRes.body.data.length).toBeGreaterThanOrEqual(2);
   });
 });

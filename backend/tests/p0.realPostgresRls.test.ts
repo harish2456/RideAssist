@@ -203,6 +203,19 @@ describeRealPg('P0-6 — Real PostgreSQL 15+ Migrations, FORCE RLS & Cross-Drive
       expect(row.relrowsecurity).toBe(true);
       expect(row.relforcerowsecurity).toBe(true);
     }
+
+    // Verify every RLS-protected table defines at least one active policy in pg_policies
+    const polRes = await pool.query<{ tablename: string; cnt: string }>(
+      `SELECT tablename, COUNT(*)::text AS cnt
+       FROM pg_policies
+       WHERE schemaname = 'public' AND tablename = ANY($1::text[])
+       GROUP BY tablename`,
+      [ALL_RLS_TABLES]
+    );
+    expect(polRes.rows.length).toBe(ALL_RLS_TABLES.length);
+    for (const row of polRes.rows) {
+      expect(Number(row.cnt)).toBeGreaterThanOrEqual(1);
+    }
   }, 60_000);
 
   it('Enforces strict cross-driver isolation, denies anonymous access, protects financial tables, and honors explicit admin policies under rideassist_app', async () => {
@@ -312,7 +325,20 @@ describeRealPg('P0-6 — Real PostgreSQL 15+ Migrations, FORCE RLS & Cross-Drive
       ).rejects.toThrow();
       await client.query('ROLLBACK');
 
-      // 6. Phase 2 payment_audit_logs: admin/system_auth can INSERT & SELECT, but DELETE is denied (append-only)
+      // 6. Phase 2 payment_audit_logs: ordinary driver CANNOT insert/update/delete; admin/system_auth can INSERT & SELECT, CANNOT UPDATE or DELETE (append-only)
+      await client.query('BEGIN');
+      await client.query(`SET LOCAL ROLE rideassist_app`);
+      await client.query(`SELECT set_config('app.current_user_id', $1, true)`, [driverBId]);
+      await client.query(`SELECT set_config('app.current_user_role', 'driver', true)`);
+      await expect(
+        client.query(
+          `INSERT INTO payment_audit_logs (transaction_id, user_id, event_type, actor_type, new_status)
+           VALUES ($1, $2, 'order_created', 'driver', 'created')`,
+          [paymentAId, driverBId]
+        )
+      ).rejects.toThrow();
+      await client.query('ROLLBACK');
+
       await client.query('BEGIN');
       await client.query(`SET LOCAL ROLE rideassist_app`);
       await client.query(`SELECT set_config('app.current_user_id', '', true)`);
@@ -325,8 +351,40 @@ describeRealPg('P0-6 — Real PostgreSQL 15+ Migrations, FORCE RLS & Cross-Drive
       );
       expect(payAuditIns.rows).toHaveLength(1);
       await expect(
-        client.query('DELETE FROM payment_audit_logs WHERE id = $1', [payAuditIns.rows[0].id])
+        client.query(`UPDATE payment_audit_logs SET new_status = 'tampered' WHERE id = $1`, [payAuditIns.rows[0].id])
       ).rejects.toThrow();
+      await client.query('ROLLBACK');
+
+      await client.query('BEGIN');
+      await client.query(`SET LOCAL ROLE rideassist_app`);
+      await client.query(`SELECT set_config('app.current_user_id', '', true)`);
+      await client.query(`SELECT set_config('app.current_user_role', 'admin', true)`);
+      const payAuditIns2 = await client.query<{ id: string }>(
+        `INSERT INTO payment_audit_logs (transaction_id, user_id, event_type, actor_type, new_status)
+         VALUES ($1, $2, 'order_created', 'system', 'created')
+         RETURNING id`,
+        [paymentAId, driverAId]
+      );
+      await expect(
+        client.query('DELETE FROM payment_audit_logs WHERE id = $1', [payAuditIns2.rows[0].id])
+      ).rejects.toThrow();
+      await client.query('ROLLBACK');
+
+      // 7. Verify soft-deleted driver's payment & subscription history remain intact in PostgreSQL
+      await client.query('BEGIN');
+      await client.query(`SET LOCAL ROLE rideassist_app`);
+      await client.query(`SELECT set_config('app.current_user_id', '', true)`);
+      await client.query(`SELECT set_config('app.current_user_role', 'system_auth', true)`);
+      await client.query(
+        `UPDATE users SET deleted_at = NOW(), is_active = FALSE WHERE id = $1`,
+        [driverAId]
+      );
+      expect(
+        (await client.query('SELECT id FROM payment_transactions WHERE id = $1', [paymentAId])).rows
+      ).toHaveLength(1);
+      expect(
+        (await client.query('SELECT id FROM user_subscriptions WHERE id = $1', [subscriptionAId])).rows
+      ).toHaveLength(1);
       await client.query('ROLLBACK');
     } finally {
       client.release();
