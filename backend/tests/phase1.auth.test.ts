@@ -410,6 +410,38 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
     expect(auth2.body.data.subscription.hasAccess).toBe(false);
   });
 
+  it('Guest login grants one 24h free trial per device without profile details and never resets on re-login or deletion', async () => {
+    const deviceId = 'device-guest-test-001';
+    const g1 = await request(app)
+      .post('/api/v1/auth/guest')
+      .send({ deviceId, deviceLabel: 'Nothing A001T' });
+    expect(g1.status).toBe(200);
+    expect(g1.body.data.trialGranted).toBe(true);
+    expect(g1.body.data.user.isGuest).toBe(true);
+    expect(g1.body.data.user.profileCompleted).toBe(true);
+    expect(g1.body.data.subscription.status).toBe('trial');
+    expect(g1.body.data.subscription.hasAccess).toBe(true);
+
+    // Repeated guest login on same device returns same subscription and does NOT grant a second trial
+    const g2 = await request(app)
+      .post('/api/v1/auth/guest')
+      .send({ deviceId });
+    expect(g2.status).toBe(200);
+    expect(g2.body.data.trialGranted).toBe(false);
+    expect(g2.body.data.subscription.subscriptionId).toBe(g1.body.data.subscription.subscriptionId);
+
+    // Delete guest account and re-login as guest on same device -> NO second 24h trial
+    await request(app)
+      .delete('/api/v1/auth/account')
+      .set('Authorization', `Bearer ${g1.body.data.accessToken}`);
+    const g3 = await request(app)
+      .post('/api/v1/auth/guest')
+      .send({ deviceId });
+    expect(g3.status).toBe(200);
+    expect(g3.body.data.trialGranted).toBe(false);
+    expect(g3.body.data.subscription.hasAccess).toBe(false);
+  });
+
   it('PostgreSQL schema & RLS migrations enforce FORCE RLS on all 16 tables and restrict billing deletions', () => {
     const migrationsDir = path.resolve(__dirname, '../migrations');
     const schemaSql = fs.readFileSync(path.join(migrationsDir, '001_initial_schema.sql'), 'utf8');

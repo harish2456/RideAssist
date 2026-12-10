@@ -78,7 +78,7 @@ const IS_DEV_BUNDLE = typeof __DEV__ !== 'undefined' && __DEV__;
 
 export const DEFAULT_API_BASE_URL = IS_DEV_BUNDLE
   ? Platform.OS === 'android'
-    ? 'http://10.0.2.2:4000/api/v1'
+    ? 'http://127.0.0.1:4000/api/v1'
     : 'http://localhost:4000/api/v1'
   : 'https://api.rideassist.in/api/v1';
 

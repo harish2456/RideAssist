@@ -223,6 +223,21 @@ export const rideAssistApi = {
     });
   },
 
+  guestLogin(deviceId: string, deviceLabel?: string) {
+    return request<{
+      accessToken: string;
+      refreshToken: string;
+      sessionId: string;
+      trialGranted: boolean;
+      user: AuthUser;
+      subscription: UserSubscription;
+    }>('/auth/guest', {
+      method: 'POST',
+      body: { deviceId, deviceLabel },
+      auth: false,
+    });
+  },
+
   changePin(currentPin: string, newPin: string) {
     return request<{ pinUpdated: boolean }>('/auth/change-pin', {
       method: 'POST',

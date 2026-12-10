@@ -8,6 +8,7 @@ import {
 
 interface RideAssistNativeModuleSpec {
   getAppConfig(): Promise<{ apiBaseUrl: string; appEnv: string }>;
+  getDeviceId?(): Promise<string>;
   getPermissionStatus(): Promise<AndroidPermissionStatus>;
   getDiagnosticSummary?(): Promise<{
     validCount: number;
@@ -123,6 +124,20 @@ export const RideAssistNative = {
     } catch {
       return null;
     }
+  },
+
+  async getDeviceId(): Promise<string> {
+    if (nativeModule?.getDeviceId) {
+      try {
+        const id = await nativeModule.getDeviceId();
+        if (id && id.trim().length >= 8) {
+          return id.trim();
+        }
+      } catch {
+        // fallback below
+      }
+    }
+    return 'guest-device-fallback-id';
   },
 
   async getPermissionStatus(): Promise<AndroidPermissionStatus> {

@@ -37,7 +37,7 @@ const SLIDES: Array<{ icon: IconName; badge: string; title: string; desc: string
     icon: 'crown',
     badge: 'STEP 3 OF 3',
     title: 'Start With a 24-Hour Free Trial',
-    desc: 'Verify your mobile number via OTP to unlock a 24-hour free trial. Upgrade to ₹199/mo or ₹1,999/yr only when you choose.',
+    desc: 'Create your 4-digit PIN with your mobile number to unlock a 24-hour free trial. Upgrade to ₹199/mo or ₹1,999/yr only when you choose.',
     bullets: [
       'Server-verified trial & subscription status',
       'Secure Razorpay Checkout with UPI, Cards & Netbanking',

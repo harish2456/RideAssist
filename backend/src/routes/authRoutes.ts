@@ -12,6 +12,7 @@ import {
   driverPinRegisterSchema,
   driverProfileSchema,
   fcmTokenSchema,
+  guestLoginSchema,
   logoutSchema,
   refreshSessionSchema,
 } from '../models/authSchemas';
@@ -21,6 +22,7 @@ const router = Router();
 // Public 4-digit PIN authentication routes (OTP removed)
 router.post('/register', authRateLimiter, validateBody(driverPinRegisterSchema), authController.registerWithPin);
 router.post('/login', authRateLimiter, validateBody(driverPinLoginSchema), authController.loginWithPin);
+router.post('/guest', authRateLimiter, validateBody(guestLoginSchema), authController.guestLogin);
 router.post('/refresh', authRateLimiter, validateBody(refreshSessionSchema), authController.refreshSession);
 router.post('/admin-login', authRateLimiter, validateBody(adminLoginSchema), authController.adminLogin);
 

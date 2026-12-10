@@ -99,6 +99,14 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
         promise.resolve(map)
     }
 
+    @ReactMethod
+    fun getDeviceId(promise: Promise) {
+        val androidId = Settings.Secure.getString(reactContext.contentResolver, Settings.Secure.ANDROID_ID)
+            ?.takeIf { it.isNotBlank() }
+            ?: "android-fallback-device"
+        promise.resolve(androidId)
+    }
+
     private fun hasLocationPermission(): Boolean {
         val fine = ContextCompat.checkSelfPermission(reactContext, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED

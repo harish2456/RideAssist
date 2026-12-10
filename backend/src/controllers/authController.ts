@@ -7,6 +7,7 @@ import {
   DriverPinRegisterInput,
   DriverProfileInput,
   FcmTokenInput,
+  GuestLoginInput,
   LogoutInput,
   RefreshSessionInput,
 } from '../models/authSchemas';
@@ -47,6 +48,19 @@ export async function loginWithPin(req: Request, res: Response, next: NextFuncti
     const data = await authService.loginWithPin(
       body.phoneNumber,
       body.pin,
+      extractSessionMeta(req, body.deviceLabel)
+    );
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function guestLogin(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const body = req.body as GuestLoginInput;
+    const data = await authService.guestLogin(
+      body.deviceId,
       extractSessionMeta(req, body.deviceLabel)
     );
     res.json({ success: true, data });

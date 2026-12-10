@@ -12,6 +12,11 @@ export const driverPinLoginSchema = z.object({
   deviceLabel: z.string().max(120).optional(),
 });
 
+export const guestLoginSchema = z.object({
+  deviceId: z.string().trim().min(8, 'Valid device identifier is required.').max(128),
+  deviceLabel: z.string().max(120).optional(),
+});
+
 export const driverChangePinSchema = z.object({
   currentPin: z.string().regex(/^\d{4}$/, 'Current PIN must be a 4-digit number.'),
   newPin: z.string().regex(/^\d{4}$/, 'New PIN must be a 4-digit number.'),
@@ -55,6 +60,7 @@ export const fcmTokenSchema = z.object({
 
 export type DriverPinRegisterInput = z.infer<typeof driverPinRegisterSchema>;
 export type DriverPinLoginInput = z.infer<typeof driverPinLoginSchema>;
+export type GuestLoginInput = z.infer<typeof guestLoginSchema>;
 export type DriverChangePinInput = z.infer<typeof driverChangePinSchema>;
 export type RefreshSessionInput = z.infer<typeof refreshSessionSchema>;
 export type AdminChangePasswordInput = z.infer<typeof adminChangePasswordSchema>;

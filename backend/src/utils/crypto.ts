@@ -52,6 +52,10 @@ export function hashPhoneNumber(phoneNumber: string): string {
   return hmacSha256(`phone:${phoneNumber}`, env.OTP_HMAC_SECRET);
 }
 
+export function hashDeviceId(deviceId: string): string {
+  return hmacSha256(`device:${deviceId.trim().toLowerCase()}`, env.OTP_HMAC_SECRET);
+}
+
 export function hashRefreshToken(token: string): string {
   return hmacSha256(`refresh:${token}`, env.JWT_REFRESH_SECRET);
 }

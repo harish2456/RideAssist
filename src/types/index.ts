@@ -72,6 +72,7 @@ export interface AuthUser {
   phoneNumber: string;
   email: string | null;
   role: 'driver' | 'admin' | 'super_admin';
+  isGuest?: boolean;
   isPhoneVerified: boolean;
   profileCompleted: boolean;
   profile: DriverProfile | null;

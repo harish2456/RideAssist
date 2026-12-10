@@ -6,6 +6,7 @@ import { Card, InfoBanner, PrimaryButton, RideAssistLogo, ScreenContainer } from
 import { useTheme } from '../../context/ThemeContext';
 import { useAppStore } from '../../store/useAppStore';
 import { rideAssistApi } from '../../services/api';
+import { RideAssistNative } from '../../android/RideAssistNative';
 import { radius, spacing, typography } from '../../theme/theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'Login'>;
@@ -16,7 +17,31 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
   const [phone, setPhone] = useState('');
   const [pin, setPin] = useState('');
   const [loading, setLoading] = useState(false);
+  const [guestLoading, setGuestLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const handleGuestLogin = async () => {
+    setGuestLoading(true);
+    setError(null);
+    try {
+      const deviceId = await RideAssistNative.getDeviceId();
+      const result = await rideAssistApi.guestLogin(deviceId, 'Android Guest Device');
+      await setSessionAfterAuth({
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+        user: result.user,
+        subscription: result.subscription,
+      });
+      navigation.reset({
+        index: 0,
+        routes: [{ name: 'MainTabs' }],
+      });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to start guest session.');
+    } finally {
+      setGuestLoading(false);
+    }
+  };
 
   const handleLogin = async () => {
     const cleaned = phone.replace(/\D/g, '');
@@ -117,6 +142,13 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
           {error ? <Text style={[typography.caption, { color: palette.danger }]}>{error}</Text> : null}
 
           <PrimaryButton label="Sign In with PIN" loading={loading} onPress={handleLogin} />
+
+          <PrimaryButton
+            label="Continue as Guest (24h Free Trial)"
+            variant="outline"
+            loading={guestLoading}
+            onPress={handleGuestLogin}
+          />
         </Card>
 
         <InfoBanner

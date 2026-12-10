@@ -2,6 +2,7 @@ import crypto from 'crypto';
 import { isUsingInMemoryDb, query, QueryExecutor, withTransaction } from '../config/database';
 import { env } from '../config/env';
 import {
+  hashDeviceId,
   hashPassword,
   hashPhoneNumber,
   hashRefreshToken,
@@ -223,7 +224,8 @@ async function buildDriverAuthResponse(
   client: QueryExecutor,
   user: { id: string; phone_number: string; email: string | null; role: UserRole },
   meta: SessionMeta,
-  trialGranted: boolean
+  trialGranted: boolean,
+  isGuest = false
 ) {
   const tokens = await createSessionTokens(
     client,
@@ -254,8 +256,9 @@ async function buildDriverAuthResponse(
       phoneNumber: user.phone_number,
       email: user.email,
       role: user.role,
-      isPhoneVerified: true,
-      profileCompleted: Boolean(profileRes.rows[0]?.profile_completed),
+      isGuest,
+      isPhoneVerified: !isGuest,
+      profileCompleted: isGuest ? true : Boolean(profileRes.rows[0]?.profile_completed),
       profile: profileRes.rows[0]
         ? {
           fullName: profileRes.rows[0].full_name,
@@ -476,6 +479,98 @@ export async function changeDriverPin(userId: string, currentPin: string, newPin
     );
     return { pinUpdated: true };
   }, { role: 'system_auth' });
+}
+
+export async function guestLogin(rawDeviceId: string, meta: SessionMeta) {
+  const trimmedDeviceId = rawDeviceId.trim();
+  if (trimmedDeviceId.length < 8) {
+    throw new AppError('Valid device identifier is required for guest login.', 400, 'INVALID_DEVICE_ID');
+  }
+  const deviceHash = hashDeviceId(trimmedDeviceId);
+
+  const authResult = await withKeyLock(`guest:${deviceHash}`, () =>
+    withTransaction(async (client) => {
+      const existingRes = await client.query<{
+        id: string;
+        phone_number: string;
+        email: string | null;
+        role: UserRole;
+        is_active: boolean;
+      }>(
+        `SELECT id, phone_number, email, role, is_active
+         FROM users
+         WHERE guest_device_hash = $1 AND deleted_at IS NULL
+         LIMIT 1`,
+        [deviceHash]
+      );
+
+      let user = existingRes.rows[0];
+      let trialGranted = false;
+
+      if (user) {
+        if (!user.is_active) {
+          throw new AppError('This guest session has been suspended.', 403, 'ACCOUNT_SUSPENDED');
+        }
+        await client.query(
+          `UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1`,
+          [user.id]
+        );
+      } else {
+        const guestPhone = `guest_${deviceHash.slice(0, 14)}`;
+        const inserted = await client.query<{
+          id: string;
+          phone_number: string;
+          email: string | null;
+          role: UserRole;
+          is_active: boolean;
+        }>(
+          `INSERT INTO users (phone_number, phone_hash, role, is_phone_verified, is_active, is_guest, guest_device_hash, last_login_at)
+           VALUES ($1, $2, 'driver', FALSE, TRUE, TRUE, $2, NOW())
+           RETURNING id, phone_number, email, role, is_active`,
+          [guestPhone, deviceHash]
+        );
+        user = inserted.rows[0];
+
+        const redeemed = await client.query<{ id: string }>(
+          `SELECT id FROM trial_redemptions WHERE device_hash = $1 OR phone_hash = $1 LIMIT 1`,
+          [deviceHash]
+        );
+        if (redeemed.rows.length === 0) {
+          const planRes = await client.query<{ id: string; duration_hours: number }>(
+            `SELECT id, duration_hours FROM subscription_plans WHERE code = 'free_trial_24h' AND is_active = TRUE LIMIT 1`
+          );
+          const trialPlan = planRes.rows[0];
+          if (trialPlan) {
+            const now = new Date();
+            const expiresAt = new Date(now.getTime() + Number(trialPlan.duration_hours) * 3600 * 1000);
+            await client.query(
+              `INSERT INTO trial_redemptions (phone_hash, first_user_id, device_hash, redeemed_at)
+               VALUES ($1, $2, $1, $3)`,
+              [deviceHash, user.id, now]
+            );
+            await client.query(
+              `INSERT INTO user_subscriptions (user_id, plan_id, plan_code, status, starts_at, expires_at, auto_renew, renewal_consent_granted)
+               VALUES ($1, $2, 'free_trial_24h', 'trial', $3, $4, FALSE, FALSE)`,
+              [user.id, trialPlan.id, now, expiresAt]
+            );
+            trialGranted = true;
+          }
+        }
+      }
+
+      await seedDriverDefaults(client, user.id);
+
+      logger.info('Guest device login succeeded', { userId: user.id, trialGranted });
+
+      return buildDriverAuthResponse(client, user, meta, trialGranted, true);
+    }, { role: 'system_auth' })
+  );
+
+  const authoritativeSub = await getAuthoritativeSubscription(authResult.user.id);
+  return {
+    ...authResult,
+    subscription: authoritativeSub,
+  };
 }
 
 export async function refreshSession(refreshToken: string, meta: SessionMeta) {
@@ -732,10 +827,11 @@ export async function getDriverAccount(userId: string) {
       phone_number: string;
       email: string | null;
       role: UserRole;
+      is_guest: boolean;
       is_phone_verified: boolean;
       created_at: Date;
     }>(
-      `SELECT id, phone_number, email, role, is_phone_verified, created_at
+      `SELECT id, phone_number, email, role, is_guest, is_phone_verified, created_at
        FROM users WHERE id = $1 AND deleted_at IS NULL LIMIT 1`,
       [userId]
     );
@@ -783,9 +879,10 @@ export async function getDriverAccount(userId: string) {
       phoneNumber: user.phone_number,
       email: user.email,
       role: user.role,
+      isGuest: Boolean(user.is_guest),
       isPhoneVerified: user.is_phone_verified,
       createdAt: new Date(user.created_at).toISOString(),
-      profileCompleted: Boolean(profileRes.rows[0]?.profile_completed),
+      profileCompleted: Boolean(user.is_guest) || Boolean(profileRes.rows[0]?.profile_completed),
       profile: profileRes.rows[0]
         ? {
           fullName: profileRes.rows[0].full_name,
@@ -926,6 +1023,7 @@ export async function deleteDriverAccount(userId: string) {
            pin_hash = NULL,
            pin_failed_attempts = 0,
            pin_locked_until = NULL,
+           guest_device_hash = NULL,
            is_active = FALSE,
            deleted_at = NOW(),
            updated_at = NOW()
