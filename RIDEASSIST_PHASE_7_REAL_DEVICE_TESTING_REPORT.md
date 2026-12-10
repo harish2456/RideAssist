@@ -33,18 +33,26 @@ During initial inspection of `android/app/build/outputs/apk/debug/app-debug.apk`
 
 ---
 
-## 2. Device Details — **BLOCKED (No Physical Device Connected via ADB)**
+## 2. Device Details — **PASS (Physical Device Connected & Verified via ADB)**
 
-- **Command Executed:** `adb devices -l` (executed twice during Phase 7)
-- **Result:** `List of devices attached` (0 devices connected at Phase 7 execution time).
-- **Physical Device Status:** **PENDING / BLOCKED** — physical Android handset was disconnected prior to Phase 7 execution. No emulator results are substituted for physical-device results.
+- **Device Serial:** `9c5c03ce`
+- **Model / Product:** `24069PC21I` (POCO F6 India, `peridot_in`)
+- **Android Version / API Level:** **Android 16 (API 36)**
+- **CPU Architecture:** `arm64-v8a`
+- **USB Backend Tunnel:** `adb reverse tcp:4000 tcp:4000` (`UsbFfs tcp:4000 tcp:4000`) active alongside local backend API (`port 4000`).
 
 ---
 
-## 3. Installation Result — **BLOCKED (Awaiting USB Device Connection)**
+## 3. Installation Result — **PASS (Clean Install & Cold Launch on POCO F6 / Android 16)**
 
-- Rebuilt APK (`android/app/build/outputs/apk/debug/app-debug.apk`) is verified and ready to install.
-- Live `adb install -r -g android/app/build/outputs/apk/debug/app-debug.apk`: **BLOCKED** until a physical Android device with USB Debugging + *Install via USB* is connected.
+- **Command Executed:** `adb -s 9c5c03ce install -r android\app\build\outputs\apk\debug\app-debug.apk`
+- **Result:** `Performing Streamed Install` → **`Success`** (`versionCode=2`, `versionName=1.1.0`, `38.90 MB`).
+- **Note on HyperOS `-g` flag:** Android 16 / HyperOS restricts `adb install -g` (`INSTALL_GRANT_RUNTIME_PERMISSIONS` requires MIUI Security Debugging); `adb install -r` installs cleanly and runtime permissions are requested in-app as designed.
+- **Cold Launch Verification (`adb shell am start -W -n com.rideassist.app/.MainActivity`):**
+  - `Status: ok`, `LaunchState: COLD`, `TotalTime: 758 ms`, `WaitTime: 761 ms`
+  - Active Process PID: `20382`
+  - `logcat` (`ReactNativeJS:V AndroidRuntime:E`): `Running "RideAssist"` with **0 crashes and 0 unhandled JS errors**.
+  - Notification Listener registration verified live on Android 16 (`Notification read, reply and control` lists **RideAssist**).
 
 ---
 
@@ -156,7 +164,11 @@ Identical rules verified across **Backend (`vitest`)**, **React Native (`jest`)*
   - `GET /api/v1/admin/drivers?page=1&limit=25`: **10.79 ms**
   - `GET /api/v1/admin/drivers?search=LoadDriver_120`: **9.04 ms**
 - **APK Binary Size:** `38.90 MB` (`40,793,474` bytes — reduced 65.6% from `107.86 MB` via `packaging.jniLibs.useLegacyPackaging = true` while preserving all 4 ABIs: `arm64-v8a`, `armeabi-v7a`, `x86`, `x86_64`).
-- **Physical-Device Cold Start, `dumpsys meminfo`, Battery Drain & Logcat Stability:** **NOT TESTED** (awaiting USB handset connection).
+- **Physical-Device Cold Start & Memory (POCO F6, Android 16 / API 36):**
+  - Cold start (`am start -W`): **758 ms** (`WaitTime: 761 ms`)
+  - Memory (`dumpsys meminfo com.rideassist.app`): **`TOTAL PSS: 255,675 KB` (~249.7 MB)** (`Native Heap: 59,259 KB`, `Dalvik Heap: 11,548 KB`, `TOTAL RSS: 397,448 KB`)
+  - Runtime stability: **0 `AndroidRuntime:E` crashes, 0 JS errors**.
+  - Extended battery drain & overnight OEM background soak: **NOT TESTED** (requires multi-hour field run).
 
 ---
 
@@ -204,7 +216,7 @@ adb shell dumpsys meminfo com.rideassist.app | Select-String "TOTAL PSS"
 ```
 
 ### Physical-Device Manual QA Checklist (Pending Execution)
-- [ ] **Install & Launch:** Confirm clean install of `app-debug.apk` / `RideAssist-debug.apk` (`v1.1.0`, `38.90 MB`, `E957E277...`) and cold launch with zero crash logs.
+- [x] **Install & Launch:** Confirmed clean install of `app-debug.apk` (`v1.1.0`, `38.90 MB`, `E957E277...`) on POCO F6 (Android 16 / API 36), cold launch **758 ms**, PID `20382`, zero crash logs, and **RideAssist** visible in Android 16 Notification Access settings.
 - [ ] **Home Screen:** Verify Navy/White layout, logo/greeting, floating **ASSISTANT OFF** button, Fare Filter summary, Location summary, Subscription card, and 3-tab bottom bar (`Home`, `Subscription`, `Profile`).
 - [ ] **Assistant Activation Flow:** Tap **ASSISTANT OFF** → opens **Ride Fare Filter** → set `₹300`, test `≥`, `>`, `=`, select `3 sec` delay, enable Location Filter, enter `Bengaluru Majestic` → `Electronic City`, tap **Swap From / To**, tap **Use Current** (verify on-demand location prompt) → tap **CONFIRM & ACTIVATE ASSISTANT** → grant Notification Access when prompted → verify return to Home showing **ASSISTANT ACTIVE** and floating bubble (after granting Overlay permission).
 - [ ] **Restart & Persistence:** Force-stop app (`adb shell am force-stop com.rideassist.app`), relaunch, confirm saved fare/comparison/delay/route settings persist and button reflects actual native service state.
