@@ -14,6 +14,7 @@ def releaseStorePassword = System.getenv("RIDEASSIST_UPLOAD_STORE_PASSWORD")
 def releaseKeyAlias = System.getenv("RIDEASSIST_UPLOAD_KEY_ALIAS")
 def releaseKeyPassword = System.getenv("RIDEASSIST_UPLOAD_KEY_PASSWORD")
 def hasReleaseSigning = releaseStoreFile && releaseStorePassword && releaseKeyAlias && releaseKeyPassword
+def pinnedEntitlementPublicKey = System.getenv("RIDEASSIST_ENTITLEMENT_PUBLIC_KEY") ?: ""
 
 android {
     ndkVersion rootProject.ext.ndkVersion
@@ -30,6 +31,7 @@ android {
         versionName "1.2.0"
         buildConfigField "String", "API_BASE_URL", "\"https://api.rideassist.in/api/v1\""
         buildConfigField "String", "APP_ENV", "\"production\""
+        buildConfigField "String", "ENTITLEMENT_PUBLIC_KEY", "\"${pinnedEntitlementPublicKey}\""
     }
 
     signingConfigs {
@@ -91,11 +93,18 @@ android {
 }
 
 gradle.taskGraph.whenReady { graph ->
-    if (graph.allTasks.any { it.name.toLowerCase().contains("release") } && !hasReleaseSigning) {
-        throw new GradleException(
-            "Release build blocked: set RIDEASSIST_UPLOAD_STORE_FILE, RIDEASSIST_UPLOAD_STORE_PASSWORD, " +
-            "RIDEASSIST_UPLOAD_KEY_ALIAS, and RIDEASSIST_UPLOAD_KEY_PASSWORD before building release APKs."
-        )
+    if (graph.allTasks.any { it.name.toLowerCase().contains("release") }) {
+        if (!hasReleaseSigning) {
+            throw new GradleException(
+                "Release build blocked: set RIDEASSIST_UPLOAD_STORE_FILE, RIDEASSIST_UPLOAD_STORE_PASSWORD, " +
+                "RIDEASSIST_UPLOAD_KEY_ALIAS, and RIDEASSIST_UPLOAD_KEY_PASSWORD before building release APKs."
+            )
+        }
+        if (!pinnedEntitlementPublicKey?.trim()) {
+            throw new GradleException(
+                "Release build blocked: set RIDEASSIST_ENTITLEMENT_PUBLIC_KEY (Base64 SPKI ECDSA P-256 public key) before building release APKs."
+            )
+        }
     }
 }
 

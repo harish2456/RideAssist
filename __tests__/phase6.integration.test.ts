@@ -100,6 +100,9 @@ describe('Phase 6 — Mobile 24-Screen Coverage, Native Bridge & Security Static
       'requestOverlayPermission',
       'openNotificationListenerSettings',
       'requestPostNotificationsPermission',
+      'requestLocationPermission',
+      'getCurrentLocationName',
+      'setActiveUserId',
       'syncAssistantConfig',
       'syncEntitlementLease',
       'clearEntitlementLease',
@@ -117,6 +120,23 @@ describe('Phase 6 — Mobile 24-Screen Coverage, Native Bridge & Security Static
     ];
     for (const method of expectedMethods) {
       expect(kt).toContain(`fun ${method}(`);
+    }
+  });
+
+  it('P0 Static Security & Compatibility Contracts: Splash auth gate, zero infinite local trial, zero API 26 java.time.Instant', () => {
+    const appNav = fs.readFileSync(path.join(rootDir, 'src/navigation/AppNavigator.tsx'), 'utf8');
+    expect(appNav).toContain('initialRouteName="Splash"');
+
+    const storeSrc = fs.readFileSync(path.join(rootDir, 'src/store/useAppStore.ts'), 'utf8');
+    expect(storeSrc).not.toContain('buildDirectCompanionSubscription');
+    expect(storeSrc).not.toContain('DEFAULT_DIRECT_USER');
+
+    const ktDir = path.join(rootDir, 'android/app/src/main/java/com/rideassist/app');
+    for (const file of fs.readdirSync(ktDir)) {
+      if (file.endsWith('.kt')) {
+        const content = fs.readFileSync(path.join(ktDir, file), 'utf8');
+        expect(content).not.toMatch(/import\s+java\.time\.Instant|Instant\.ofEpochMilli|Instant\.now/);
+      }
     }
   });
 });

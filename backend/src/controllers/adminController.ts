@@ -42,6 +42,14 @@ export async function toggleDriverStatus(req: Request, res: Response, next: Next
   try {
     const body = req.body as { isActive: boolean };
     const data = await adminService.setDriverActiveStatus(String(req.params.userId), body.isActive);
+    await adminService.recordAdminAuditLog({
+      actorAdminId: req.user!.id,
+      action: body.isActive ? 'driver.reactivated' : 'driver.suspended',
+      targetType: 'driver',
+      targetId: String(req.params.userId),
+      details: { isActive: body.isActive },
+      ipAddress: req.ip,
+    });
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -68,6 +76,14 @@ export async function updateSubscription(req: Request, res: Response, next: Next
       String(req.params.subscriptionId),
       req.body
     );
+    await adminService.recordAdminAuditLog({
+      actorAdminId: req.user!.id,
+      action: 'subscription.updated',
+      targetType: 'user_subscription',
+      targetId: String(req.params.subscriptionId),
+      details: req.body as Record<string, unknown>,
+      ipAddress: req.ip,
+    });
     res.json({ success: true, data });
   } catch (err) {
     next(err);
@@ -100,11 +116,13 @@ export async function getPaymentDetail(req: Request, res: Response, next: NextFu
 
 export async function refundPayment(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const body = req.body as { amountPaise?: number; reason: string };
+    const body = req.body as { amountPaise?: number; reason: string; idempotencyKey?: string };
     const data = await paymentService.initiateAdminRefund(
       String(req.params.transactionId),
       body.amountPaise,
-      body.reason
+      body.reason,
+      req.user!.id,
+      body.idempotencyKey
     );
     res.json({ success: true, data });
   } catch (err) {
@@ -187,6 +205,14 @@ export async function listAdminUsers(_req: Request, res: Response, next: NextFun
 export async function createAdminUser(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const data = await adminService.createAdminUser(req.body);
+    await adminService.recordAdminAuditLog({
+      actorAdminId: req.user!.id,
+      action: 'admin_user.created',
+      targetType: 'admin_user',
+      targetId: data.id,
+      details: { email: data.email, role: data.role },
+      ipAddress: req.ip,
+    });
     res.status(201).json({ success: true, data });
   } catch (err) {
     next(err);
@@ -205,6 +231,24 @@ export async function toggleAdminUserStatus(
       req.user!.id,
       body.isActive
     );
+    await adminService.recordAdminAuditLog({
+      actorAdminId: req.user!.id,
+      action: body.isActive ? 'admin_user.reactivated' : 'admin_user.suspended',
+      targetType: 'admin_user',
+      targetId: String(req.params.adminId),
+      details: { isActive: body.isActive },
+      ipAddress: req.ip,
+    });
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function listAuditLogs(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : 100;
+    const data = await adminService.listAdminAuditLogs(limit);
     res.json({ success: true, data });
   } catch (err) {
     next(err);

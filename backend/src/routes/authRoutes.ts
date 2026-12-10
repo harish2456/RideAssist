@@ -28,7 +28,7 @@ router.get('/me', requireAuth, authController.getMe);
 router.put('/profile', requireAuth, validateBody(driverProfileSchema), authController.upsertProfile);
 router.post('/fcm-token', requireAuth, validateBody(fcmTokenSchema), authController.updateFcmToken);
 router.post('/logout', requireAuth, validateBody(logoutSchema), authController.logout);
-router.delete('/account', requireAuth, authController.deleteAccount);
+router.delete('/account', requireAuth, requireRole('driver'), authController.deleteAccount);
 router.get('/sessions', requireAuth, authController.listSessions);
 
 // RBAC verification & password endpoints for admin sessions

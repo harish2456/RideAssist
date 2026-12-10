@@ -24,6 +24,7 @@ export const recordPaymentFailureSchema = z.object({
 export const adminRefundSchema = z.object({
   amountPaise: z.number().int().positive().optional(),
   reason: z.string().trim().min(3).max(300).default('Admin initiated refund'),
+  idempotencyKey: z.string().trim().min(4).max(120).optional(),
 });
 
 export const updateRidePreferencesSchema = z.object({

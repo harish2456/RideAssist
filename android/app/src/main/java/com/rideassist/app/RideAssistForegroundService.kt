@@ -49,6 +49,30 @@ class RideAssistForegroundService : Service() {
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        @Volatile
+        private var activeInstance: RideAssistForegroundService? = null
+
+        /**
+         * Safely delivers an eligible ride alert to an already-running floating overlay on the main thread
+         * without calling Context.startService() from background (avoiding Android 8+ IllegalStateException).
+         */
+        fun dispatchAlertToRunningOverlay(
+            platformName: String,
+            packageName: String?,
+            fareInr: Double,
+            pickupInfo: String?,
+            dropInfo: String?
+        ): Boolean {
+            val instance = activeInstance ?: return false
+            if (!isRunning) return false
+            instance.handler.post {
+                if (isRunning && activeInstance === instance) {
+                    instance.applyIncomingAlert(platformName, packageName, fareInr, pickupInfo, dropInfo)
+                }
+            }
+            return true
+        }
     }
 
     private var windowManager: WindowManager? = null
@@ -91,35 +115,88 @@ class RideAssistForegroundService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    private var foregroundStarted: Boolean = false
+
+    private fun stopServiceCleanly() {
+        try {
+            if (foregroundStarted) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
+                    stopForeground(STOP_FOREGROUND_REMOVE)
+                } else {
+                    @Suppress("DEPRECATION")
+                    stopForeground(true)
+                }
+                foregroundStarted = false
+            }
+        } catch (_: Exception) {
+            // Non-fatal teardown guard
+        }
+        stopSelf()
+    }
+
+    private fun applyIncomingAlert(
+        platformName: String,
+        pkg: String?,
+        fare: Double,
+        pickup: String?,
+        drop: String?
+    ) {
+        lastAlertPackage = pkg
+        lastAlertPlatform = platformName
+        lastAlertHeadline = "Eligible: ₹${Math.round(fare)} • $platformName"
+        lastAlertDetails = when {
+            !pickup.isNullOrBlank() && !drop.isNullOrBlank() -> "$pickup → $drop"
+            !pickup.isNullOrBlank() -> pickup
+            else -> "Tap 'Open Ride App' to review and accept manually."
+        }
+        hasActiveAlert = true
+        panelExpanded = true
+        updateUiState()
+        clampWindowInsideScreen()
+        updateForegroundNotification()
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
 
+        // Android 8–16 contract: if started via startForegroundService(), startForeground() MUST be called
+        // BEFORE any early stopSelf() to prevent ForegroundServiceDidNotStartInTimeException.
+        if (!foregroundStarted) {
+            startForegroundSafely()
+        }
+
         if (action == ACTION_STOP) {
             RideAssistConfigStore.setFloatingEnabled(this, false)
-            stopSelf()
-            return START_NOT_STICKY
-        }
-
-        // Verify overlay permission & valid entitlement before staying alive
-        if (!Settings.canDrawOverlays(this) || !RideAssistConfigStore.hasValidEntitlement(this)) {
-            Log.w(TAG, "Cannot start floating window: overlayPermission=${Settings.canDrawOverlays(this)}, entitlement=${RideAssistConfigStore.hasValidEntitlement(this)}")
-            RideAssistConfigStore.setFloatingEnabled(this, false)
+            isRunning = false
+            activeInstance = null
             emitOverlayState(false)
-            stopSelf()
+            stopServiceCleanly()
             return START_NOT_STICKY
         }
 
-        startForegroundSafely()
+        // Verify overlay permission & server-signed entitlement before attaching/keeping overlay alive
+        if (!Settings.canDrawOverlays(this) || !RideAssistConfigStore.hasValidEntitlement(this)) {
+            Log.w(TAG, "Cannot keep floating window: overlayPermission=${Settings.canDrawOverlays(this)}, entitlement=${RideAssistConfigStore.hasValidEntitlement(this)}")
+            RideAssistConfigStore.setFloatingEnabled(this, false)
+            isRunning = false
+            activeInstance = null
+            emitOverlayState(false)
+            stopServiceCleanly()
+            return START_NOT_STICKY
+        }
+
         isRunning = true
+        activeInstance = this
         RideAssistConfigStore.setFloatingEnabled(this, true)
 
         if (rootContainer == null) {
             val attached = attachOverlayViews()
             if (!attached) {
                 isRunning = false
+                activeInstance = null
                 RideAssistConfigStore.setFloatingEnabled(this, false)
                 emitOverlayState(false)
-                stopSelf()
+                stopServiceCleanly()
                 return START_NOT_STICKY
             }
             handler.removeCallbacks(expiryWatchdog)
@@ -128,21 +205,15 @@ class RideAssistForegroundService : Service() {
 
         when (action) {
             ACTION_UPDATE_ALERT -> {
-                val platformName = intent.getStringExtra("platformName") ?: "Ride App"
-                val pkg = intent.getStringExtra("packageName")
-                val fare = intent.getDoubleExtra("fareInr", 0.0)
-                val pickup = intent.getStringExtra("pickupInfo")
-                val drop = intent.getStringExtra("dropInfo")
-                lastAlertPackage = pkg
-                lastAlertPlatform = platformName
-                lastAlertHeadline = "Eligible: ₹${Math.round(fare)} • $platformName"
-                lastAlertDetails = when {
-                    !pickup.isNullOrBlank() && !drop.isNullOrBlank() -> "$pickup → $drop"
-                    !pickup.isNullOrBlank() -> pickup
-                    else -> "Tap 'Open Ride App' to review and accept manually."
-                }
-                hasActiveAlert = true
-                panelExpanded = true
+                applyIncomingAlert(
+                    platformName = intent.getStringExtra("platformName") ?: "Ride App",
+                    pkg = intent.getStringExtra("packageName"),
+                    fare = intent.getDoubleExtra("fareInr", 0.0),
+                    pickup = intent.getStringExtra("pickupInfo"),
+                    drop = intent.getStringExtra("dropInfo")
+                )
+                emitOverlayState(true)
+                return START_NOT_STICKY
             }
             ACTION_EXPAND -> {
                 panelExpanded = true
@@ -218,6 +289,7 @@ class RideAssistForegroundService : Service() {
         } else {
             startForeground(FOREGROUND_NOTIFICATION_ID, notification)
         }
+        foregroundStarted = true
     }
 
     private fun updateForegroundNotification() {
@@ -473,7 +545,7 @@ class RideAssistForegroundService : Service() {
             background = makePillDrawable("#3B1621", null, 8)
             setOnClickListener {
                 RideAssistConfigStore.setFloatingEnabled(this@RideAssistForegroundService, false)
-                stopSelf()
+                stopServiceCleanly()
             }
         }
 
@@ -587,7 +659,10 @@ class RideAssistForegroundService : Service() {
             }
             RideAssistConfigStore.setAssistantActive(this@RideAssistForegroundService, next)
             try {
-                val map = Arguments.createMap().apply { putBoolean("active", next) }
+                val map = Arguments.createMap().apply {
+                    putBoolean("active", next)
+                    putBoolean("keepOverlayOpen", true)
+                }
                 RideAssistEventBus.emit("RideAssistOverlayToggled", map)
             } catch (_: Exception) {
                 // Non-fatal
@@ -775,6 +850,10 @@ class RideAssistForegroundService : Service() {
         }
         rootContainer = null
         windowManager = null
+        if (activeInstance === this) {
+            activeInstance = null
+        }
+        foregroundStarted = false
         isRunning = false
         emitOverlayState(false)
         super.onDestroy()

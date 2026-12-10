@@ -1,3 +1,4 @@
+import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { beforeAll, describe, expect, it } from 'vitest';
@@ -58,6 +59,8 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
     const strongB = 'b'.repeat(40);
     const strongC = 'c'.repeat(40);
     const strongD = 'd'.repeat(40);
+    const { privateKey } = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const strongEcKeyPem = privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
 
     expect(() =>
       parseEnv({
@@ -67,6 +70,7 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
         JWT_REFRESH_SECRET: strongA, // identical must fail
         OTP_HMAC_SECRET: strongC,
         ENTITLEMENT_SIGNING_SECRET: strongD,
+        ENTITLEMENT_SIGNING_PRIVATE_KEY: strongEcKeyPem,
         OTP_MODE: 'msg91',
         RAZORPAY_KEY_ID: 'rzp_live_1234567890',
         RAZORPAY_KEY_SECRET: 'live_secret_1234567890',
@@ -83,6 +87,7 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
         JWT_REFRESH_SECRET: strongB,
         OTP_HMAC_SECRET: strongC,
         ENTITLEMENT_SIGNING_SECRET: strongD,
+        ENTITLEMENT_SIGNING_PRIVATE_KEY: strongEcKeyPem,
         OTP_MODE: 'dev',
         RAZORPAY_KEY_ID: 'rzp_live_1234567890',
         RAZORPAY_KEY_SECRET: 'live_secret_1234567890',
@@ -99,6 +104,7 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
         JWT_REFRESH_SECRET: strongB,
         OTP_HMAC_SECRET: strongC,
         ENTITLEMENT_SIGNING_SECRET: strongD,
+        ENTITLEMENT_SIGNING_PRIVATE_KEY: strongEcKeyPem,
         OTP_MODE: 'msg91',
         RAZORPAY_KEY_ID: 'rzp_test_not_allowed_in_prod',
         RAZORPAY_KEY_SECRET: 'secret_1234567890',
@@ -107,6 +113,23 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
       })
     ).toThrow(/rzp_test/);
 
+    expect(() =>
+      parseEnv({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/rideassist',
+        JWT_ACCESS_SECRET: strongA,
+        JWT_REFRESH_SECRET: strongB,
+        OTP_HMAC_SECRET: strongC,
+        ENTITLEMENT_SIGNING_SECRET: strongD,
+        // Missing ENTITLEMENT_SIGNING_PRIVATE_KEY must fail in production
+        OTP_MODE: 'msg91',
+        RAZORPAY_KEY_ID: 'rzp_live_1234567890',
+        RAZORPAY_KEY_SECRET: 'live_secret_1234567890',
+        RAZORPAY_WEBHOOK_SECRET: 'live_webhook_1234567890',
+        CORS_ALLOWED_ORIGINS: 'https://admin.rideassist.in',
+      })
+    ).toThrow(/ENTITLEMENT_SIGNING_PRIVATE_KEY/);
+
     const validProd = parseEnv({
       NODE_ENV: 'production',
       DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/rideassist',
@@ -114,6 +137,7 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
       JWT_REFRESH_SECRET: strongB,
       OTP_HMAC_SECRET: strongC,
       ENTITLEMENT_SIGNING_SECRET: strongD,
+      ENTITLEMENT_SIGNING_PRIVATE_KEY: strongEcKeyPem,
       OTP_MODE: 'msg91',
       RAZORPAY_KEY_ID: 'rzp_live_1234567890',
       RAZORPAY_KEY_SECRET: 'live_secret_1234567890',

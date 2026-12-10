@@ -5,14 +5,23 @@ import android.os.SystemClock
 import android.provider.Settings
 
 data class EntitlementSnapshot(
+    val version: Int = 2,
+    val algorithm: String = "ES256",
+    val leaseId: String = "",
+    val userId: String = "",
+    val subscriptionId: String? = null,
     val hasAccess: Boolean,
+    val issuedAtMs: Long = 0L,
+    val serverNowMs: Long = 0L,
+    val expiresAtMs: Long = 0L,
     val issuedElapsedMs: Long,
     val remainingSeconds: Long,
     val maxOfflineGraceSeconds: Long,
     val bootCount: Int,
     val planCode: String,
     val status: String,
-    val signature: String
+    val serverSignature: String,
+    val localIntegrityTag: String
 )
 
 data class PendingPaymentResult(
@@ -36,21 +45,34 @@ object RideAssistConfigStore {
     private const val KEY_ENABLED_PACKAGES = "enabled_packages"
     private const val KEY_SOUND_ENABLED = "sound_alerts_enabled"
     private const val KEY_VIBRATION_ENABLED = "vibration_alerts_enabled"
+    private const val KEY_ACTIVE_USER_ID = "active_driver_user_id"
 
+    private const val KEY_ENT_VERSION = "ent_version"
+    private const val KEY_ENT_ALGO = "ent_algo"
+    private const val KEY_ENT_LEASE_ID = "ent_lease_id"
+    private const val KEY_ENT_USER_ID = "ent_user_id"
+    private const val KEY_ENT_SUB_ID = "ent_sub_id"
     private const val KEY_ENT_ACCESS = "ent_has_access"
+    private const val KEY_ENT_ISSUED_AT = "ent_issued_at_ms"
+    private const val KEY_ENT_SERVER_NOW = "ent_server_now_ms"
+    private const val KEY_ENT_EXPIRES_AT = "ent_expires_at_ms"
     private const val KEY_ENT_ISSUED_ELAPSED = "ent_issued_elapsed_ms"
     private const val KEY_ENT_REMAINING = "ent_remaining_sec"
     private const val KEY_ENT_GRACE = "ent_grace_sec"
     private const val KEY_ENT_BOOT_COUNT = "ent_boot_count"
     private const val KEY_ENT_PLAN = "ent_plan_code"
     private const val KEY_ENT_STATUS = "ent_status"
-    private const val KEY_ENT_SIG = "ent_sig"
+    private const val KEY_ENT_SERVER_SIG = "ent_server_sig"
+    private const val KEY_ENT_LOCAL_TAG = "ent_local_integrity_tag"
 
     private const val KEY_PEND_ORDER = "pend_pay_order_id"
     private const val KEY_PEND_PAY = "pend_pay_payment_id"
     private const val KEY_PEND_SIG = "pend_pay_sig"
     private const val KEY_PEND_TS = "pend_pay_ts"
     private const val PENDING_PAYMENT_TTL_MS = 15 * 60 * 1000L
+
+    private const val MAX_ALLOWED_OFFLINE_GRACE_SECONDS = 7200L
+    private const val MAX_ALLOWED_REMAINING_SECONDS = 366L * 24L * 3600L
 
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
@@ -67,6 +89,22 @@ object RideAssistConfigStore {
     fun isFloatingEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_FLOATING_ENABLED, false)
     fun isSoundEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_SOUND_ENABLED, true)
     fun isVibrationEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_VIBRATION_ENABLED, true)
+    fun getActiveUserId(context: Context): String? = prefs(context).getString(KEY_ACTIVE_USER_ID, null)
+
+    fun setActiveUserId(context: Context, userId: String?) {
+        val prev = getActiveUserId(context)
+        val editor = prefs(context).edit()
+        if (userId.isNullOrBlank()) {
+            editor.remove(KEY_ACTIVE_USER_ID)
+        } else {
+            editor.putString(KEY_ACTIVE_USER_ID, userId.trim())
+        }
+        editor.apply()
+        // If switching accounts or signing out, wipe any prior entitlement lease immediately
+        if (prev != userId?.trim()) {
+            clearEntitlementLease(context)
+        }
+    }
 
     fun getEnabledPackages(context: Context): Set<String> {
         return prefs(context).getStringSet(
@@ -121,90 +159,217 @@ object RideAssistConfigStore {
         prefs(context).edit().putBoolean(KEY_FLOATING_ENABLED, enabled).apply()
     }
 
-    fun canonicalEntitlementString(
-        hasAccess: Boolean,
-        issuedElapsedMs: Long,
-        remainingSeconds: Long,
-        maxOfflineGraceSeconds: Long,
-        bootCount: Int,
+    /**
+     * Exact canonical string signed by backend ECDSA P-256 private key (must match backend subscriptionService.ts).
+     */
+    fun canonicalServerLeaseString(
+        version: Int,
+        leaseId: String,
+        userId: String,
+        subscriptionId: String?,
         planCode: String,
-        status: String
+        status: String,
+        hasAccess: Boolean,
+        issuedAtMs: Long,
+        serverNowMs: Long,
+        expiresAtMs: Long,
+        remainingSeconds: Long,
+        maxOfflineGraceSeconds: Long
     ): String {
-        return "$hasAccess|$issuedElapsedMs|$remainingSeconds|$maxOfflineGraceSeconds|$bootCount|$planCode|$status"
+        val sub = subscriptionId?.takeIf { it.isNotBlank() } ?: "none"
+        val accessBit = if (hasAccess) "1" else "0"
+        return "v$version|$leaseId|$userId|$sub|$planCode|$status|$accessBit|$issuedAtMs|$serverNowMs|$expiresAtMs|$remainingSeconds|$maxOfflineGraceSeconds"
+    }
+
+    fun localBindingString(
+        leaseId: String,
+        userId: String,
+        issuedElapsedMs: Long,
+        bootCount: Int,
+        serverSignature: String
+    ): String {
+        return "bind|$leaseId|$userId|$issuedElapsedMs|$bootCount|$serverSignature"
     }
 
     private fun currentBootCount(context: Context): Int {
         return try {
-            Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, 0)
+            Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT, -1)
         } catch (_: Exception) {
-            0
+            -1
         }
     }
 
-    fun saveEntitlementLease(
+    /**
+     * Verifies asymmetric ECDSA P-256 server signature & account binding BEFORE persisting lease.
+     * Fails closed (clears entitlement and returns false) on any invalid/tampered/wrong-account lease.
+     */
+    fun saveVerifiedEntitlementLease(
         context: Context,
+        version: Int,
+        algorithm: String,
+        leaseId: String,
+        userId: String,
+        subscriptionId: String?,
+        planCode: String,
+        status: String,
         hasAccess: Boolean,
+        issuedAtMs: Long,
+        serverNowMs: Long,
+        expiresAtMs: Long,
         remainingSeconds: Long,
         maxOfflineGraceSeconds: Long,
-        planCode: String,
-        status: String
-    ) {
+        serverSignature: String,
+        expectedUserId: String?,
+        pinnedPublicKeySpkiBase64: String = BuildConfig.ENTITLEMENT_PUBLIC_KEY
+    ): Boolean {
         val elapsed = SystemClock.elapsedRealtime()
         val bootCount = currentBootCount(context)
-        val payload = canonicalEntitlementString(
-            hasAccess, elapsed, remainingSeconds, maxOfflineGraceSeconds, bootCount, planCode, status
+        if (bootCount < 0) {
+            clearEntitlementLease(context)
+            return false
+        }
+
+        val candidate = EntitlementSnapshot(
+            version = version,
+            algorithm = algorithm,
+            leaseId = leaseId,
+            userId = userId,
+            subscriptionId = subscriptionId,
+            hasAccess = hasAccess,
+            issuedAtMs = issuedAtMs,
+            serverNowMs = serverNowMs,
+            expiresAtMs = expiresAtMs,
+            issuedElapsedMs = elapsed,
+            remainingSeconds = remainingSeconds,
+            maxOfflineGraceSeconds = maxOfflineGraceSeconds,
+            bootCount = bootCount,
+            planCode = planCode,
+            status = status,
+            serverSignature = serverSignature,
+            localIntegrityTag = ""
         )
-        val sig = RideAssistSecureKeyManager.signPayload(payload)
+
+        val valid = evaluateEntitlementSnapshot(
+            snapshot = candidate,
+            expectedUserId = expectedUserId,
+            nowElapsedMs = elapsed,
+            currentBootCount = bootCount,
+            serverSignatureVerifier = { canonical, sig ->
+                RideAssistSecureKeyManager.verifyServerLeaseSignature(canonical, sig, pinnedPublicKeySpkiBase64)
+            },
+            localIntegrityVerifier = { _, _ -> true }
+        )
+
+        if (!valid) {
+            clearEntitlementLease(context)
+            return false
+        }
+
+        val bindingPayload = localBindingString(leaseId, userId, elapsed, bootCount, serverSignature)
+        val localTag = RideAssistSecureKeyManager.signPayload(bindingPayload)
+        if (localTag.isNullOrBlank()) {
+            clearEntitlementLease(context)
+            return false
+        }
 
         prefs(context).edit()
+            .putString(KEY_ACTIVE_USER_ID, userId)
+            .putInt(KEY_ENT_VERSION, version)
+            .putString(KEY_ENT_ALGO, algorithm)
+            .putString(KEY_ENT_LEASE_ID, leaseId)
+            .putString(KEY_ENT_USER_ID, userId)
+            .putString(KEY_ENT_SUB_ID, subscriptionId)
             .putBoolean(KEY_ENT_ACCESS, hasAccess)
+            .putLong(KEY_ENT_ISSUED_AT, issuedAtMs)
+            .putLong(KEY_ENT_SERVER_NOW, serverNowMs)
+            .putLong(KEY_ENT_EXPIRES_AT, expiresAtMs)
             .putLong(KEY_ENT_ISSUED_ELAPSED, elapsed)
             .putLong(KEY_ENT_REMAINING, remainingSeconds)
             .putLong(KEY_ENT_GRACE, maxOfflineGraceSeconds)
             .putInt(KEY_ENT_BOOT_COUNT, bootCount)
             .putString(KEY_ENT_PLAN, planCode)
             .putString(KEY_ENT_STATUS, status)
-            .putString(KEY_ENT_SIG, sig)
+            .putString(KEY_ENT_SERVER_SIG, serverSignature)
+            .putString(KEY_ENT_LOCAL_TAG, localTag)
             .apply()
+
+        return true
     }
 
     fun clearEntitlementLease(context: Context) {
         prefs(context).edit()
+            .remove(KEY_ENT_VERSION)
+            .remove(KEY_ENT_ALGO)
+            .remove(KEY_ENT_LEASE_ID)
+            .remove(KEY_ENT_USER_ID)
+            .remove(KEY_ENT_SUB_ID)
             .remove(KEY_ENT_ACCESS)
+            .remove(KEY_ENT_ISSUED_AT)
+            .remove(KEY_ENT_SERVER_NOW)
+            .remove(KEY_ENT_EXPIRES_AT)
             .remove(KEY_ENT_ISSUED_ELAPSED)
             .remove(KEY_ENT_REMAINING)
             .remove(KEY_ENT_GRACE)
             .remove(KEY_ENT_BOOT_COUNT)
             .remove(KEY_ENT_PLAN)
             .remove(KEY_ENT_STATUS)
-            .remove(KEY_ENT_SIG)
+            .remove(KEY_ENT_SERVER_SIG)
+            .remove(KEY_ENT_LOCAL_TAG)
             .putBoolean(KEY_ASSISTANT_ACTIVE, false)
             .putBoolean(KEY_FLOATING_ENABLED, false)
             .apply()
     }
 
     /**
-     * Pure testable monotonic entitlement verifier (immune to wall-clock rollback).
+     * Pure testable server-signed + monotonic entitlement verifier.
+     * Fails closed on invalid signature, tampered fields, wrong account, reboot, expired lease,
+     * exceeded offline grace window, or clock anomaly.
      */
     fun evaluateEntitlementSnapshot(
         snapshot: EntitlementSnapshot?,
+        expectedUserId: String?,
         nowElapsedMs: Long,
         currentBootCount: Int,
-        signatureVerifier: (String, String) -> Boolean
+        serverSignatureVerifier: (canonicalPayload: String, serverSignature: String) -> Boolean,
+        localIntegrityVerifier: (bindingPayload: String, localTag: String) -> Boolean
     ): Boolean {
-        if (snapshot == null || !snapshot.hasAccess || snapshot.signature.isEmpty()) return false
-        if (snapshot.bootCount != currentBootCount) return false
+        if (snapshot == null) return false
+        if (snapshot.version != 2 || snapshot.algorithm != "ES256") return false
+        if (snapshot.leaseId.isBlank() || snapshot.userId.isBlank() || snapshot.serverSignature.isBlank()) return false
+        if (!snapshot.hasAccess) return false
+        if (snapshot.status != "trial" && snapshot.status != "active") return false
+        if (expectedUserId.isNullOrBlank() || snapshot.userId != expectedUserId) return false
+        if (currentBootCount < 0 || snapshot.bootCount != currentBootCount) return false
+        if (snapshot.expiresAtMs <= snapshot.serverNowMs) return false
+        if (snapshot.remainingSeconds <= 0L || snapshot.remainingSeconds > MAX_ALLOWED_REMAINING_SECONDS) return false
+        if (snapshot.maxOfflineGraceSeconds <= 0L || snapshot.maxOfflineGraceSeconds > MAX_ALLOWED_OFFLINE_GRACE_SECONDS) {
+            return false
+        }
 
-        val payload = canonicalEntitlementString(
-            snapshot.hasAccess,
-            snapshot.issuedElapsedMs,
-            snapshot.remainingSeconds,
-            snapshot.maxOfflineGraceSeconds,
-            snapshot.bootCount,
-            snapshot.planCode,
-            snapshot.status
+        val canonical = canonicalServerLeaseString(
+            version = snapshot.version,
+            leaseId = snapshot.leaseId,
+            userId = snapshot.userId,
+            subscriptionId = snapshot.subscriptionId,
+            planCode = snapshot.planCode,
+            status = snapshot.status,
+            hasAccess = snapshot.hasAccess,
+            issuedAtMs = snapshot.issuedAtMs,
+            serverNowMs = snapshot.serverNowMs,
+            expiresAtMs = snapshot.expiresAtMs,
+            remainingSeconds = snapshot.remainingSeconds,
+            maxOfflineGraceSeconds = snapshot.maxOfflineGraceSeconds
         )
-        if (!signatureVerifier(payload, snapshot.signature)) return false
+        if (!serverSignatureVerifier(canonical, snapshot.serverSignature)) return false
+
+        val bindingPayload = localBindingString(
+            leaseId = snapshot.leaseId,
+            userId = snapshot.userId,
+            issuedElapsedMs = snapshot.issuedElapsedMs,
+            bootCount = snapshot.bootCount,
+            serverSignature = snapshot.serverSignature
+        )
+        if (!localIntegrityVerifier(bindingPayload, snapshot.localIntegrityTag)) return false
 
         val elapsedDeltaMs = nowElapsedMs - snapshot.issuedElapsedMs
         if (elapsedDeltaMs < 0L) return false
@@ -214,25 +379,43 @@ object RideAssistConfigStore {
         return (snapshot.remainingSeconds - elapsedSeconds) > 0L
     }
 
-    fun hasValidEntitlement(context: Context): Boolean {
+    fun hasValidEntitlement(
+        context: Context,
+        pinnedPublicKeySpkiBase64: String = BuildConfig.ENTITLEMENT_PUBLIC_KEY
+    ): Boolean {
         val p = prefs(context)
-        val sig = p.getString(KEY_ENT_SIG, null) ?: return false
+        val expectedUserId = p.getString(KEY_ACTIVE_USER_ID, null) ?: return false
+        val serverSig = p.getString(KEY_ENT_SERVER_SIG, null) ?: return false
+        val localTag = p.getString(KEY_ENT_LOCAL_TAG, null) ?: return false
         val snap = EntitlementSnapshot(
+            version = p.getInt(KEY_ENT_VERSION, 0),
+            algorithm = p.getString(KEY_ENT_ALGO, "") ?: "",
+            leaseId = p.getString(KEY_ENT_LEASE_ID, "") ?: "",
+            userId = p.getString(KEY_ENT_USER_ID, "") ?: "",
+            subscriptionId = p.getString(KEY_ENT_SUB_ID, null),
             hasAccess = p.getBoolean(KEY_ENT_ACCESS, false),
+            issuedAtMs = p.getLong(KEY_ENT_ISSUED_AT, 0L),
+            serverNowMs = p.getLong(KEY_ENT_SERVER_NOW, 0L),
+            expiresAtMs = p.getLong(KEY_ENT_EXPIRES_AT, 0L),
             issuedElapsedMs = p.getLong(KEY_ENT_ISSUED_ELAPSED, -1L),
             remainingSeconds = p.getLong(KEY_ENT_REMAINING, 0L),
             maxOfflineGraceSeconds = p.getLong(KEY_ENT_GRACE, 0L),
             bootCount = p.getInt(KEY_ENT_BOOT_COUNT, -1),
             planCode = p.getString(KEY_ENT_PLAN, "") ?: "",
             status = p.getString(KEY_ENT_STATUS, "") ?: "",
-            signature = sig
+            serverSignature = serverSig,
+            localIntegrityTag = localTag
         )
         return evaluateEntitlementSnapshot(
             snapshot = snap,
+            expectedUserId = expectedUserId,
             nowElapsedMs = SystemClock.elapsedRealtime(),
             currentBootCount = currentBootCount(context),
-            signatureVerifier = { payload, expected ->
-                RideAssistSecureKeyManager.verifyPayload(payload, expected)
+            serverSignatureVerifier = { canonical, sig ->
+                RideAssistSecureKeyManager.verifyServerLeaseSignature(canonical, sig, pinnedPublicKeySpkiBase64)
+            },
+            localIntegrityVerifier = { binding, tag ->
+                RideAssistSecureKeyManager.verifyPayload(binding, tag)
             }
         )
     }

@@ -98,16 +98,40 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun getPermissionStatus(promise: Promise) {
+        val listenerGranted = isNotificationListenerEnabled()
+        val listenerConnected = RideNotificationListenerService.isListenerConnected
+        val entitlementValid = RideAssistConfigStore.hasValidEntitlement(reactContext)
+        val storedActive = RideAssistConfigStore.isAssistantActive(reactContext)
+
+        // Reconcile stale local active flag if permission or server-signed entitlement was revoked
+        val effectiveAssistantActive = storedActive && listenerGranted && entitlementValid
+        if (storedActive && !effectiveAssistantActive) {
+            RideAssistConfigStore.setAssistantActive(reactContext, false)
+        }
+        if (RideAssistForegroundService.isRunning && (!Settings.canDrawOverlays(reactContext) || !entitlementValid)) {
+            reactContext.stopService(Intent(reactContext, RideAssistForegroundService::class.java))
+        }
+
         val map = Arguments.createMap().apply {
             putBoolean("overlayPermissionGranted", Settings.canDrawOverlays(reactContext))
-            putBoolean("notificationListenerGranted", isNotificationListenerEnabled())
+            putBoolean("notificationListenerGranted", listenerGranted)
+            putBoolean("notificationListenerConnected", listenerConnected)
             putBoolean("postNotificationsGranted", RideAssistAlertNotifier.canPostNotifications(reactContext))
             putBoolean("locationPermissionGranted", hasLocationPermission())
             putBoolean("floatingServiceRunning", RideAssistForegroundService.isRunning)
-            putBoolean("assistantServiceActive", RideAssistConfigStore.isAssistantActive(reactContext))
-            putBoolean("entitlementValid", RideAssistConfigStore.hasValidEntitlement(reactContext))
+            putBoolean("assistantServiceActive", effectiveAssistantActive)
+            putBoolean("entitlementValid", entitlementValid)
         }
         promise.resolve(map)
+    }
+
+    @ReactMethod
+    fun setActiveUserId(userId: String?, promise: Promise) {
+        RideAssistConfigStore.setActiveUserId(reactContext, userId)
+        if (userId.isNullOrBlank() && RideAssistForegroundService.isRunning) {
+            reactContext.stopService(Intent(reactContext, RideAssistForegroundService::class.java))
+        }
+        promise.resolve(true)
     }
 
     @ReactMethod
@@ -314,21 +338,58 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun syncEntitlementLease(lease: ReadableMap, promise: Promise) {
+        val version = if (lease.hasKey("version")) lease.getInt("version") else 0
+        val algorithm = if (lease.hasKey("algorithm") && !lease.isNull("algorithm")) lease.getString("algorithm").orEmpty() else ""
+        val leaseId = if (lease.hasKey("leaseId") && !lease.isNull("leaseId")) lease.getString("leaseId").orEmpty() else ""
+        val userId = if (lease.hasKey("userId") && !lease.isNull("userId")) lease.getString("userId").orEmpty() else ""
+        val subscriptionId = if (lease.hasKey("subscriptionId") && !lease.isNull("subscriptionId")) lease.getString("subscriptionId") else null
         val hasAccess = lease.hasKey("hasAccess") && lease.getBoolean("hasAccess")
+        val issuedAtMs = if (lease.hasKey("issuedAtMs")) lease.getDouble("issuedAtMs").toLong() else 0L
+        val serverNowMs = if (lease.hasKey("serverNowMs")) lease.getDouble("serverNowMs").toLong() else 0L
+        val expiresAtMs = if (lease.hasKey("expiresAtMs")) lease.getDouble("expiresAtMs").toLong() else 0L
         val remaining = if (lease.hasKey("remainingSeconds")) lease.getDouble("remainingSeconds").toLong() else 0L
         val grace = if (lease.hasKey("maxOfflineGraceSeconds")) lease.getDouble("maxOfflineGraceSeconds").toLong() else 0L
-        val planCode = lease.getString("planCode") ?: "none"
-        val status = lease.getString("status") ?: "expired"
+        val planCode = if (lease.hasKey("planCode") && !lease.isNull("planCode")) lease.getString("planCode").orEmpty() else "none"
+        val status = if (lease.hasKey("status") && !lease.isNull("status")) lease.getString("status").orEmpty() else "expired"
+        val signature = if (lease.hasKey("signature") && !lease.isNull("signature")) lease.getString("signature").orEmpty() else ""
+        val expectedUserId = if (lease.hasKey("expectedUserId") && !lease.isNull("expectedUserId")) {
+            lease.getString("expectedUserId")
+        } else {
+            RideAssistConfigStore.getActiveUserId(reactContext) ?: userId.takeIf { it.isNotBlank() }
+        }
 
-        if (!hasAccess || remaining <= 0L) {
+        if (!hasAccess || remaining <= 0L || signature.isBlank()) {
             RideAssistConfigStore.clearEntitlementLease(reactContext)
             if (RideAssistForegroundService.isRunning) {
                 reactContext.stopService(Intent(reactContext, RideAssistForegroundService::class.java))
             }
-        } else {
-            RideAssistConfigStore.saveEntitlementLease(reactContext, hasAccess, remaining, grace, planCode, status)
+            promise.resolve(false)
+            return
         }
-        promise.resolve(true)
+
+        val verified = RideAssistConfigStore.saveVerifiedEntitlementLease(
+            context = reactContext,
+            version = version,
+            algorithm = algorithm,
+            leaseId = leaseId,
+            userId = userId,
+            subscriptionId = subscriptionId,
+            planCode = planCode,
+            status = status,
+            hasAccess = hasAccess,
+            issuedAtMs = issuedAtMs,
+            serverNowMs = serverNowMs,
+            expiresAtMs = expiresAtMs,
+            remainingSeconds = remaining,
+            maxOfflineGraceSeconds = grace,
+            serverSignature = signature,
+            expectedUserId = expectedUserId
+        )
+
+        if (!verified && RideAssistForegroundService.isRunning) {
+            reactContext.stopService(Intent(reactContext, RideAssistForegroundService::class.java))
+        }
+        promise.resolve(verified)
     }
 
     @ReactMethod
@@ -395,17 +456,13 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
         val drop = payload.getString("dropInfo")
 
         RideAssistAlertNotifier.postEligibleRideAlert(reactContext, platformName, packageName, fareInr, pickup, drop)
-        if (RideAssistForegroundService.isRunning) {
-            val intent = Intent(reactContext, RideAssistForegroundService::class.java).apply {
-                action = RideAssistForegroundService.ACTION_UPDATE_ALERT
-                putExtra("platformName", platformName)
-                putExtra("packageName", packageName)
-                putExtra("fareInr", fareInr)
-                putExtra("pickupInfo", pickup)
-                putExtra("dropInfo", drop)
-            }
-            reactContext.startService(intent)
-        }
+        RideAssistForegroundService.dispatchAlertToRunningOverlay(
+            platformName = platformName,
+            packageName = packageName,
+            fareInr = fareInr,
+            pickupInfo = pickup,
+            dropInfo = drop
+        )
         promise.resolve(true)
     }
 

@@ -28,12 +28,23 @@ interface RideAssistNativeModuleSpec {
     soundAlertsEnabled: boolean;
     vibrationAlertsEnabled: boolean;
   }): Promise<boolean>;
+  setActiveUserId(userId: string | null): Promise<boolean>;
   syncEntitlementLease(lease: {
+    version: number;
+    algorithm: string;
+    leaseId: string;
+    userId: string;
+    subscriptionId: string | null;
     hasAccess: boolean;
+    issuedAtMs: number;
+    serverNowMs: number;
+    expiresAtMs: number;
     remainingSeconds: number;
     maxOfflineGraceSeconds: number;
     planCode: string;
     status: string;
+    signature: string;
+    expectedUserId?: string | null;
   }): Promise<boolean>;
   clearEntitlementLease(): Promise<boolean>;
   startFloatingAssistant(): Promise<boolean>;
@@ -153,17 +164,35 @@ export const RideAssistNative = {
     return nativeModule.syncAssistantConfig(config);
   },
 
-  async syncEntitlementLease(lease: SignedEntitlementLease | null): Promise<boolean> {
+  async setActiveUserId(userId: string | null): Promise<boolean> {
     if (!nativeModule) return false;
-    if (!lease || !lease.hasAccess) {
+    return nativeModule.setActiveUserId(userId);
+  },
+
+  async syncEntitlementLease(
+    lease: SignedEntitlementLease | null,
+    expectedUserId?: string | null
+  ): Promise<boolean> {
+    if (!nativeModule) return false;
+    if (!lease || !lease.hasAccess || !lease.signature) {
       return nativeModule.clearEntitlementLease();
     }
     return nativeModule.syncEntitlementLease({
+      version: lease.version,
+      algorithm: lease.algorithm,
+      leaseId: lease.leaseId,
+      userId: lease.userId,
+      subscriptionId: lease.subscriptionId,
       hasAccess: lease.hasAccess,
+      issuedAtMs: lease.issuedAtMs,
+      serverNowMs: lease.serverNowMs,
+      expiresAtMs: lease.expiresAtMs,
       remainingSeconds: lease.remainingSeconds,
       maxOfflineGraceSeconds: lease.maxOfflineGraceSeconds,
       planCode: lease.planCode,
       status: lease.status,
+      signature: lease.signature,
+      expectedUserId: expectedUserId ?? lease.userId,
     });
   },
 
@@ -254,7 +283,9 @@ export const RideAssistNative = {
     return () => sub.remove();
   },
 
-  subscribeToAssistantToggle(cb: (payload: { active: boolean }) => void): () => void {
+  subscribeToAssistantToggle(
+    cb: (payload: { active: boolean; keepOverlayOpen?: boolean }) => void
+  ): () => void {
     if (!emitter) return () => undefined;
     const sub = emitter.addListener('RideAssistOverlayToggled', cb);
     return () => sub.remove();

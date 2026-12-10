@@ -33,7 +33,9 @@ export interface DriverProfile {
 }
 
 export interface SignedEntitlementLease {
-  version: 1;
+  version: 2;
+  algorithm: 'ES256';
+  leaseId: string;
   userId: string;
   subscriptionId: string | null;
   planCode: string;
@@ -154,11 +156,18 @@ export interface RideOpportunityEvent {
   packageName?: string;
   notificationFormatVerified?: boolean;
   detectedFareInr: number;
+  currency?: string;
   appliedMinimumFareInr: number;
+  appliedComparisonMethod?: FareComparisonMethod;
+  routeMatchStatus?: RouteMatchStatus;
+  parsingStatus?: string;
+  extractionConfidence?: number;
   isEligible: boolean;
   shouldAlertDriver?: boolean;
   pickupInfo?: string | null;
   dropInfo?: string | null;
+  rawTitle?: string | null;
+  rawBody?: string | null;
   estimatedDistanceKm?: number | null;
   estimatedDurationMin?: number | null;
   receivedAt: string;
@@ -270,6 +279,7 @@ export interface SupportTicket {
 export interface AndroidPermissionStatus {
   overlayPermissionGranted: boolean;
   notificationListenerGranted: boolean;
+  notificationListenerConnected?: boolean;
   postNotificationsGranted: boolean;
   locationPermissionGranted?: boolean;
   floatingServiceRunning: boolean;

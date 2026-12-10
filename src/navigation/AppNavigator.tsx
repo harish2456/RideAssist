@@ -42,6 +42,8 @@ export const navigationRef = createNavigationContainerRef<RootStackParamList>();
 export const AppNavigator: React.FC = () => {
   const { isDark, palette } = useTheme();
   const bootstrap = useAppStore((s) => s.bootstrap);
+  const bootstrapping = useAppStore((s) => s.bootstrapping);
+  const isAuthenticated = useAppStore((s) => s.isAuthenticated);
   const refreshPermissions = useAppStore((s) => s.refreshPermissions);
   const ingestRideNotification = useAppStore((s) => s.ingestRideNotification);
   const setLatestOpportunity = useAppStore((s) => s.setLatestOpportunity);
@@ -52,6 +54,16 @@ export const AppNavigator: React.FC = () => {
   useEffect(() => {
     void bootstrap();
   }, [bootstrap]);
+
+  // Enforce mandatory authentication gate if session expires/revokes while on protected screens
+  useEffect(() => {
+    if (bootstrapping || isAuthenticated || !navigationRef.isReady()) return;
+    const current = navigationRef.getCurrentRoute()?.name;
+    const publicRoutes = new Set(['Splash', 'Welcome', 'Onboarding', 'Login', 'Register', 'OtpVerification']);
+    if (current && !publicRoutes.has(current)) {
+      navigationRef.reset({ index: 0, routes: [{ name: 'Login' }] });
+    }
+  }, [bootstrapping, isAuthenticated]);
 
   useEffect(() => {
     const appStateSub = AppState.addEventListener('change', (state) => {
@@ -72,11 +84,14 @@ export const AppNavigator: React.FC = () => {
         detectedFareInr: event.detectedFareInr,
         pickupInfo: event.pickupInfo ?? undefined,
         dropInfo: event.dropInfo ?? undefined,
+        rawTitle: event.rawTitle ?? undefined,
+        rawBody: event.rawBody ?? undefined,
+        notificationTimestamp: event.receivedAt,
       }).catch(() => undefined);
     });
 
-    const unsubToggle = RideAssistNative.subscribeToAssistantToggle(({ active }) => {
-      void toggleAssistant(active).catch(() => undefined);
+    const unsubToggle = RideAssistNative.subscribeToAssistantToggle(({ active, keepOverlayOpen }) => {
+      void toggleAssistant(active, { keepOverlayOpen }).catch(() => undefined);
     });
 
     const unsubOverlayState = RideAssistNative.subscribeToOverlayStateChanged(({ running, active }) => {
@@ -131,7 +146,7 @@ export const AppNavigator: React.FC = () => {
 
   return (
     <NavigationContainer ref={navigationRef} theme={navTheme}>
-      <Stack.Navigator initialRouteName="MainTabs" screenOptions={{ headerShown: false }}>
+      <Stack.Navigator initialRouteName="Splash" screenOptions={{ headerShown: false }}>
         <Stack.Screen name="Splash" component={SplashScreen} />
         <Stack.Screen name="Welcome" component={WelcomeScreen} />
         <Stack.Screen name="Onboarding" component={OnboardingScreen} />

@@ -48,6 +48,8 @@ export const ProfileScreen: React.FC = () => {
   const addVehicle = useAppStore((s) => s.addVehicle);
   const updateVehicle = useAppStore((s) => s.updateVehicle);
   const deleteVehicle = useAppStore((s) => s.deleteVehicle);
+  const logout = useAppStore((s) => s.logout);
+  const deleteAccount = useAppStore((s) => s.deleteAccount);
 
   // Vehicle form state (never pre-seeded with fake sample vehicles!)
   const [formOpen, setFormOpen] = useState(false);
@@ -59,6 +61,10 @@ export const ProfileScreen: React.FC = () => {
   const [savingVehicle, setSavingVehicle] = useState(false);
   const [vehicleError, setVehicleError] = useState<string | null>(null);
   const [pendingDeleteVehicle, setPendingDeleteVehicle] = useState<DriverVehicle | null>(null);
+  const [logoutDialogOpen, setLogoutDialogOpen] = useState(false);
+  const [deleteAccountDialogOpen, setDeleteAccountDialogOpen] = useState(false);
+  const [accountActionBusy, setAccountActionBusy] = useState(false);
+  const [accountActionError, setAccountActionError] = useState<string | null>(null);
 
   useEffect(() => {
     void Promise.allSettled([loadVehicles(), loadSubscriptionHistory()]);
@@ -131,6 +137,34 @@ export const ProfileScreen: React.FC = () => {
       await deleteVehicle(target.id);
     } catch (err) {
       setVehicleError(err instanceof Error ? err.message : 'Unable to delete vehicle.');
+    }
+  };
+
+  const handleConfirmLogout = async () => {
+    setLogoutDialogOpen(false);
+    setAccountActionBusy(true);
+    setAccountActionError(null);
+    try {
+      await logout();
+      navigation.reset({ index: 0, routes: [{ name: 'Login' }] });
+    } catch (err) {
+      setAccountActionError(err instanceof Error ? err.message : 'Unable to sign out right now.');
+    } finally {
+      setAccountActionBusy(false);
+    }
+  };
+
+  const handleConfirmDeleteAccount = async () => {
+    setDeleteAccountDialogOpen(false);
+    setAccountActionBusy(true);
+    setAccountActionError(null);
+    try {
+      await deleteAccount();
+      navigation.reset({ index: 0, routes: [{ name: 'Welcome' }] });
+    } catch (err) {
+      setAccountActionError(err instanceof Error ? err.message : 'Unable to delete account.');
+    } finally {
+      setAccountActionBusy(false);
     }
   };
 
@@ -505,6 +539,32 @@ export const ProfileScreen: React.FC = () => {
         ))}
       </Card>
 
+      {/* Account Session Controls: Sign Out & Delete Account */}
+      <Card style={{ gap: spacing.sm }}>
+        <Text style={[typography.h3, { color: palette.textPrimary }]}>Account & Security</Text>
+        <Text style={[typography.caption, { color: palette.textMuted }]}>
+          Sign out revokes this device session and clears cached driver data. Account deletion
+          permanently disables your account while retaining legally required billing records.
+        </Text>
+        {accountActionError ? (
+          <Text style={[typography.caption, { color: palette.danger }]}>{accountActionError}</Text>
+        ) : null}
+        <PrimaryButton
+          label="Sign Out"
+          variant="outline"
+          icon="logout"
+          loading={accountActionBusy}
+          onPress={() => setLogoutDialogOpen(true)}
+        />
+        <PrimaryButton
+          label="Delete Driver Account"
+          variant="danger"
+          icon="trash"
+          loading={accountActionBusy}
+          onPress={() => setDeleteAccountDialogOpen(true)}
+        />
+      </Card>
+
       <ConfirmDialog
         visible={Boolean(pendingDeleteVehicle)}
         title="Delete Vehicle?"
@@ -513,6 +573,25 @@ export const ProfileScreen: React.FC = () => {
         danger
         onConfirm={() => void handleConfirmDeleteVehicle()}
         onCancel={() => setPendingDeleteVehicle(null)}
+      />
+
+      <ConfirmDialog
+        visible={logoutDialogOpen}
+        title="Sign Out of RideAssist?"
+        message="This stops active ride monitoring on this phone, revokes your session, and clears cached driver data."
+        confirmLabel="Sign Out"
+        onConfirm={() => void handleConfirmLogout()}
+        onCancel={() => setLogoutDialogOpen(false)}
+      />
+
+      <ConfirmDialog
+        visible={deleteAccountDialogOpen}
+        title="Permanently Delete Account?"
+        message="Your driver account will be deactivated immediately and all active sessions revoked. Existing trial redemption and payment records are retained for compliance."
+        confirmLabel="Yes, Delete Account"
+        danger
+        onConfirm={() => void handleConfirmDeleteAccount()}
+        onCancel={() => setDeleteAccountDialogOpen(false)}
       />
     </ScreenContainer>
   );

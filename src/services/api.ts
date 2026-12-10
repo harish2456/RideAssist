@@ -49,7 +49,8 @@ export async function initializeApiClient(): Promise<{ hasSession: boolean }> {
     SecureTokenVault.loadTokens(),
   ]);
 
-  if (savedUrl) {
+  const isDevMode = typeof __DEV__ !== 'undefined' && __DEV__;
+  if (isDevMode && savedUrl) {
     cachedBaseUrl = savedUrl.replace(/\/+$/, '');
   } else if (nativeConfig?.apiBaseUrl) {
     cachedBaseUrl = nativeConfig.apiBaseUrl.replace(/\/+$/, '');

@@ -54,12 +54,24 @@ export async function requireActiveSubscriptionForPremiumPreferences(
       assistantActive?: boolean;
       floatingOverlayEnabled?: boolean;
       minimumFareInr?: number;
+      fareComparisonMethod?: string;
+      notificationDelaySeconds?: number;
+      locationFilterEnabled?: boolean;
+      fromLocation?: string | null;
+      toLocation?: string | null;
+      filterConfigured?: boolean;
     };
 
     const requestsPremium =
       body.assistantActive === true ||
       body.floatingOverlayEnabled === true ||
-      body.minimumFareInr !== undefined;
+      body.minimumFareInr !== undefined ||
+      body.fareComparisonMethod !== undefined ||
+      body.notificationDelaySeconds !== undefined ||
+      body.locationFilterEnabled !== undefined ||
+      body.fromLocation !== undefined ||
+      body.toLocation !== undefined ||
+      body.filterConfigured === true;
 
     if (!requestsPremium) {
       next();

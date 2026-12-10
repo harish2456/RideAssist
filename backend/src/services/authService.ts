@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { query, QueryExecutor, withTransaction } from '../config/database';
+import { isUsingInMemoryDb, query, QueryExecutor, withTransaction } from '../config/database';
 import { env } from '../config/env';
 import { getSupabaseAdminClient } from '../config/supabase';
 import {
@@ -17,6 +17,37 @@ import { signAccessToken, signRefreshToken, UserRole, verifyRefreshToken } from 
 import { logger } from '../utils/logger';
 import { DriverProfileInput } from '../models/authSchemas';
 import { dispatchOtpCode } from './smsProvider';
+import { getAuthoritativeSubscription } from './subscriptionService';
+
+// Precomputed dummy scrypt hash used for constant-time admin login verification when email does not exist
+let cachedDummyPasswordHash: string | null = null;
+async function getDummyPasswordHash(): Promise<string> {
+  if (!cachedDummyPasswordHash) {
+    cachedDummyPasswordHash = await hashPassword('RideAssistDummyTimingGuard!2026');
+  }
+  return cachedDummyPasswordHash;
+}
+
+// Per-phone/per-session mutexes to serialize concurrent OTP/refresh mutations even in single-process pg-mem tests
+const inProcessLocks = new Map<string, Promise<unknown>>();
+async function withKeyLock<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = inProcessLocks.get(key) ?? Promise.resolve();
+  let release!: () => void;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = prev.then(() => current);
+  inProcessLocks.set(key, chained);
+  await prev;
+  try {
+    return await fn();
+  } finally {
+    release();
+    if (inProcessLocks.get(key) === chained) {
+      inProcessLocks.delete(key);
+    }
+  }
+}
 
 export interface SessionMeta {
   deviceLabel?: string;
@@ -256,12 +287,21 @@ export async function requestOtp(rawPhone: string, purpose: 'login' | 'register'
   const otpHash = hashOtp(phoneNumber, purpose, otpCode);
   const expiresAt = new Date(Date.now() + env.OTP_TTL_SECONDS * 1000);
 
-  await query(
-    `INSERT INTO otp_verifications (phone_number, purpose, otp_hash, attempts, max_attempts, expires_at)
-     VALUES ($1, $2, $3, 0, $4, $5)`,
-    [phoneNumber, purpose, otpHash, env.OTP_MAX_ATTEMPTS, expiresAt],
-    { role: 'system_auth' }
-  );
+  await withTransaction(async (client) => {
+    // Invalidate all previous unconsumed OTPs for this phone & purpose so stale codes can never be reused
+    await client.query(
+      `UPDATE otp_verifications
+       SET consumed_at = NOW()
+       WHERE phone_number = $1 AND purpose = $2 AND consumed_at IS NULL`,
+      [phoneNumber, purpose]
+    );
+
+    await client.query(
+      `INSERT INTO otp_verifications (phone_number, purpose, otp_hash, attempts, max_attempts, expires_at)
+       VALUES ($1, $2, $3, 0, $4, $5)`,
+      [phoneNumber, purpose, otpHash, env.OTP_MAX_ATTEMPTS, expiresAt]
+    );
+  }, { role: 'system_auth' });
 
   const dispatch = await dispatchOtpCode(phoneNumber, otpCode);
 
@@ -284,95 +324,140 @@ export async function verifyOtp(
   const phoneNumber = normalizeIndianPhone(rawPhone);
   const phoneHash = hashPhoneNumber(phoneNumber);
 
-  // Supabase Phone Auth single source of truth when OTP_MODE=supabase
-  if (env.OTP_MODE === 'supabase') {
-    const supabase = getSupabaseAdminClient();
-    if (!supabase) {
-      throw new AppError('Supabase Auth is not configured.', 500, 'OTP_PROVIDER_UNCONFIGURED');
-    }
-    const { error } = await supabase.auth.verifyOtp({
-      phone: phoneNumber,
-      token: otpCode,
-      type: 'sms',
-    });
-    if (error) {
-      throw new AppError('Invalid or expired OTP code.', 400, 'INVALID_OTP');
-    }
-  } else {
-    // Verify OTP outside final user tx so failed attempt increments & lockouts ALWAYS commit
-    const otpRes = await query<{
-      id: string;
-      otp_hash: string;
-      attempts: number;
-      max_attempts: number;
-      expires_at: Date;
-      consumed_at: Date | null;
-      locked_until: Date | null;
-    }>(
-      `SELECT id, otp_hash, attempts, max_attempts, expires_at, consumed_at, locked_until
+  // Serialize concurrent OTP verification attempts per phone number and enforce atomic single-use consumption
+  await withKeyLock(`otp:${phoneNumber}`, async () => {
+    // Always enforce phone-wide lockout across all purposes (including OTP_MODE=supabase)
+    const lockRes = await query<{ locked_until: Date | null }>(
+      `SELECT locked_until
        FROM otp_verifications
-       WHERE phone_number = $1 AND purpose = $2 AND consumed_at IS NULL
-       ORDER BY created_at DESC
+       WHERE phone_number = $1 AND locked_until IS NOT NULL AND locked_until > NOW()
+       ORDER BY locked_until DESC
        LIMIT 1`,
-      [phoneNumber, purpose],
+      [phoneNumber],
       { role: 'system_auth' }
     );
-
-    const otpRow = otpRes.rows[0];
-    if (!otpRow) {
-      throw new AppError('No active OTP found for this phone and action. Request a new code.', 400, 'OTP_NOT_FOUND');
-    }
-    if (otpRow.locked_until && new Date(otpRow.locked_until).getTime() > Date.now()) {
+    if (lockRes.rows[0]?.locked_until && new Date(lockRes.rows[0].locked_until).getTime() > Date.now()) {
       throw new AppError('Account temporarily locked due to failed OTP attempts.', 429, 'OTP_ACCOUNT_LOCKED');
     }
-    if (new Date(otpRow.expires_at).getTime() <= Date.now()) {
+
+    // Supabase Phone Auth single source of truth when OTP_MODE=supabase
+    if (env.OTP_MODE === 'supabase') {
+      const supabase = getSupabaseAdminClient();
+      if (!supabase) {
+        throw new AppError('Supabase Auth is not configured.', 500, 'OTP_PROVIDER_UNCONFIGURED');
+      }
+      const { error } = await supabase.auth.verifyOtp({
+        phone: phoneNumber,
+        token: otpCode,
+        type: 'sms',
+      });
+      if (error) {
+        throw new AppError('Invalid or expired OTP code.', 400, 'INVALID_OTP');
+      }
       await query(
-        'UPDATE otp_verifications SET consumed_at = NOW() WHERE id = $1',
-        [otpRow.id],
+        `UPDATE otp_verifications SET consumed_at = NOW()
+         WHERE phone_number = $1 AND purpose = $2 AND consumed_at IS NULL`,
+        [phoneNumber, purpose],
         { role: 'system_auth' }
       );
-      throw new AppError('OTP has expired. Please request a new verification code.', 400, 'OTP_EXPIRED');
+      return;
     }
 
-    const expectedHash = hashOtp(phoneNumber, purpose, otpCode);
-    const matched = timingSafeEqualHex(expectedHash, otpRow.otp_hash);
-
-    if (!matched) {
-      const nextAttempts = Number(otpRow.attempts) + 1;
-      const reachedLimit = nextAttempts >= Number(otpRow.max_attempts);
-      const lockedUntil = reachedLimit ? new Date(Date.now() + env.OTP_LOCKOUT_SECONDS * 1000) : null;
-
-      await query(
-        `UPDATE otp_verifications
-         SET attempts = $1,
-             locked_until = COALESCE($2, locked_until),
-             consumed_at = CASE WHEN $3 THEN NOW() ELSE consumed_at END
-         WHERE id = $4`,
-        [nextAttempts, lockedUntil, reachedLimit, otpRow.id],
-        { role: 'system_auth' }
+    // Atomic OTP check & mutation inside committed transaction (returns outcome before throwing so lockouts commit)
+    const forUpdateClause = isUsingInMemoryDb() ? '' : ' FOR UPDATE';
+    const outcome = await withTransaction(async (client) => {
+      const otpRes = await client.query<{
+        id: string;
+        otp_hash: string;
+        attempts: number;
+        max_attempts: number;
+        expires_at: Date;
+        consumed_at: Date | null;
+        locked_until: Date | null;
+      }>(
+        `SELECT id, otp_hash, attempts, max_attempts, expires_at, consumed_at, locked_until
+         FROM otp_verifications
+         WHERE phone_number = $1 AND purpose = $2 AND consumed_at IS NULL
+         ORDER BY created_at DESC
+         LIMIT 1${forUpdateClause}`,
+        [phoneNumber, purpose]
       );
 
-      if (reachedLimit) {
-        throw new AppError(
-          'Maximum OTP verification attempts exceeded. Please try again later.',
-          429,
-          'OTP_ACCOUNT_LOCKED'
+      const otpRow = otpRes.rows[0];
+      if (!otpRow) {
+        return { ok: false as const, error: new AppError('No active OTP found for this phone and action. Request a new code.', 400, 'OTP_NOT_FOUND') };
+      }
+      if (otpRow.locked_until && new Date(otpRow.locked_until).getTime() > Date.now()) {
+        return { ok: false as const, error: new AppError('Account temporarily locked due to failed OTP attempts.', 429, 'OTP_ACCOUNT_LOCKED') };
+      }
+      if (new Date(otpRow.expires_at).getTime() <= Date.now()) {
+        await client.query(
+          'UPDATE otp_verifications SET consumed_at = NOW() WHERE id = $1 AND consumed_at IS NULL',
+          [otpRow.id]
         );
+        return { ok: false as const, error: new AppError('OTP has expired. Please request a new verification code.', 400, 'OTP_EXPIRED') };
       }
 
-      throw new AppError('Incorrect OTP code. Please try again.', 400, 'INVALID_OTP', {
-        attemptsRemaining: Number(otpRow.max_attempts) - nextAttempts,
-      });
+      const expectedHash = hashOtp(phoneNumber, purpose, otpCode);
+      const matched = timingSafeEqualHex(expectedHash, otpRow.otp_hash);
+
+      if (!matched) {
+        const nextAttempts = Number(otpRow.attempts) + 1;
+        const reachedLimit = nextAttempts >= Number(otpRow.max_attempts);
+        const lockedUntil = reachedLimit ? new Date(Date.now() + env.OTP_LOCKOUT_SECONDS * 1000) : null;
+
+        await client.query(
+          `UPDATE otp_verifications
+           SET attempts = $1,
+               locked_until = COALESCE($2, locked_until),
+               consumed_at = CASE WHEN $3 THEN NOW() ELSE consumed_at END
+           WHERE id = $4 AND consumed_at IS NULL`,
+          [nextAttempts, lockedUntil, reachedLimit, otpRow.id]
+        );
+
+        if (reachedLimit) {
+          return {
+            ok: false as const,
+            error: new AppError(
+              'Maximum OTP verification attempts exceeded. Please try again later.',
+              429,
+              'OTP_ACCOUNT_LOCKED'
+            ),
+          };
+        }
+
+        return {
+          ok: false as const,
+          error: new AppError('Incorrect OTP code. Please try again.', 400, 'INVALID_OTP', {
+            attemptsRemaining: Number(otpRow.max_attempts) - nextAttempts,
+          }),
+        };
+      }
+
+      // Atomic conditional consume guarantees the OTP can NEVER be consumed twice
+      const consumed = await client.query<{ id: string }>(
+        `UPDATE otp_verifications
+         SET consumed_at = NOW()
+         WHERE id = $1 AND consumed_at IS NULL
+         RETURNING id`,
+        [otpRow.id]
+      );
+      if (consumed.rows.length === 0) {
+        return {
+          ok: false as const,
+          error: new AppError('OTP has already been used. Request a new verification code.', 400, 'OTP_ALREADY_USED'),
+        };
+      }
+
+      return { ok: true as const };
+    }, { role: 'system_auth' });
+
+    if (!outcome.ok) {
+      throw outcome.error;
     }
+  });
 
-    await query(
-      'UPDATE otp_verifications SET consumed_at = NOW() WHERE id = $1',
-      [otpRow.id],
-      { role: 'system_auth' }
-    );
-  }
-
-  return withTransaction(async (client) => {
+  const authResult = await withTransaction(async (client) => {
     const existingRes = await client.query<{
       id: string;
       phone_number: string;
@@ -444,8 +529,6 @@ export async function verifyOtp(
       [user.id]
     );
 
-    const subscription = await getSubscriptionSummary(client, user.id);
-
     logger.info('Driver OTP authentication succeeded', {
       userId: user.id,
       isNewUser,
@@ -474,9 +557,14 @@ export async function verifyOtp(
           }
           : null,
       },
-      subscription,
     };
   }, { role: 'system_auth' });
+
+  const authoritativeSub = await getAuthoritativeSubscription(authResult.user.id);
+  return {
+    ...authResult,
+    subscription: authoritativeSub,
+  };
 }
 
 export async function refreshSession(refreshToken: string, meta: SessionMeta) {
@@ -489,78 +577,89 @@ export async function refreshSession(refreshToken: string, meta: SessionMeta) {
 
   const tokenHash = hashRefreshToken(refreshToken);
 
-  return withTransaction(async (client) => {
-    const sessionRes = await client.query<{
-      id: string;
-      user_id: string;
-      expires_at: Date;
-      revoked_at: Date | null;
-      replaced_by_session_id: string | null;
-      phone_number: string;
-      role: UserRole;
-      is_active: boolean;
-      deleted_at: Date | null;
-    }>(
-      `SELECT s.id, s.user_id, s.expires_at, s.revoked_at, s.replaced_by_session_id,
-              u.phone_number, u.role, u.is_active, u.deleted_at
-       FROM user_sessions s
-       JOIN users u ON u.id = s.user_id
-       WHERE s.id = $1 AND s.refresh_token_hash = $2
-       LIMIT 1`,
-      [payload.sid, tokenHash]
-    );
-
-    const session = sessionRes.rows[0];
-    if (!session) {
-      throw new AppError('Refresh session not found.', 401, 'SESSION_NOT_FOUND');
-    }
-
-    // Reuse detection: if an already-rotated token is presented again, revoke all active user sessions
-    if (session.replaced_by_session_id) {
-      await client.query(
-        `UPDATE user_sessions SET revoked_at = NOW(), updated_at = NOW()
-         WHERE user_id = $1 AND revoked_at IS NULL`,
-        [session.user_id]
+  return withKeyLock(`refresh:${payload.sid}`, () =>
+    withTransaction(async (client) => {
+      const forUpdateClause = isUsingInMemoryDb() ? '' : ' FOR UPDATE OF s';
+      const sessionRes = await client.query<{
+        id: string;
+        user_id: string;
+        expires_at: Date;
+        revoked_at: Date | null;
+        replaced_by_session_id: string | null;
+        phone_number: string;
+        role: UserRole;
+        is_active: boolean;
+        deleted_at: Date | null;
+      }>(
+        `SELECT s.id, s.user_id, s.expires_at, s.revoked_at, s.replaced_by_session_id,
+                u.phone_number, u.role, u.is_active, u.deleted_at
+         FROM user_sessions s
+         JOIN users u ON u.id = s.user_id
+         WHERE s.id = $1 AND s.refresh_token_hash = $2
+         LIMIT 1${forUpdateClause}`,
+        [payload.sid, tokenHash]
       );
-      logger.warn('Refresh token replay detected; revoked all sessions for user', {
-        userId: session.user_id,
-      });
-      throw new AppError(
-        'Refresh token reuse detected. All sessions have been revoked for security.',
-        401,
-        'REFRESH_TOKEN_REUSED'
+
+      const session = sessionRes.rows[0];
+      if (!session) {
+        throw new AppError('Refresh session not found.', 401, 'SESSION_NOT_FOUND');
+      }
+
+      // Reuse detection: if an already-rotated token is presented again, revoke all active user sessions
+      if (session.replaced_by_session_id) {
+        await client.query(
+          `UPDATE user_sessions SET revoked_at = NOW(), updated_at = NOW()
+           WHERE user_id = $1 AND revoked_at IS NULL`,
+          [session.user_id]
+        );
+        logger.warn('Refresh token replay detected; revoked all sessions for user', {
+          userId: session.user_id,
+        });
+        throw new AppError(
+          'Refresh token reuse detected. All sessions have been revoked for security.',
+          401,
+          'REFRESH_TOKEN_REUSED'
+        );
+      }
+
+      if (session.deleted_at) {
+        throw new AppError('Account has been deleted.', 401, 'ACCOUNT_DELETED');
+      }
+      if (!session.is_active) {
+        throw new AppError('Account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
+      }
+      if (session.revoked_at || new Date(session.expires_at).getTime() <= Date.now()) {
+        throw new AppError('Refresh session expired or revoked.', 401, 'SESSION_REVOKED');
+      }
+
+      const rotated = await createSessionTokens(
+        client,
+        { id: session.user_id, phoneNumber: session.phone_number, role: session.role },
+        meta
       );
-    }
 
-    if (session.deleted_at) {
-      throw new AppError('Account has been deleted.', 401, 'ACCOUNT_DELETED');
-    }
-    if (!session.is_active) {
-      throw new AppError('Account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
-    }
-    if (session.revoked_at || new Date(session.expires_at).getTime() <= Date.now()) {
-      throw new AppError('Refresh session expired or revoked.', 401, 'SESSION_REVOKED');
-    }
+      const updated = await client.query<{ id: string }>(
+        `UPDATE user_sessions
+         SET revoked_at = NOW(), replaced_by_session_id = $1, updated_at = NOW()
+         WHERE id = $2 AND revoked_at IS NULL AND replaced_by_session_id IS NULL
+         RETURNING id`,
+        [rotated.sessionId, session.id]
+      );
+      if (updated.rows.length === 0) {
+        throw new AppError(
+          'Refresh token reuse detected. All sessions have been revoked for security.',
+          401,
+          'REFRESH_TOKEN_REUSED'
+        );
+      }
 
-    const rotated = await createSessionTokens(
-      client,
-      { id: session.user_id, phoneNumber: session.phone_number, role: session.role },
-      meta
-    );
-
-    await client.query(
-      `UPDATE user_sessions
-       SET revoked_at = NOW(), replaced_by_session_id = $1, updated_at = NOW()
-       WHERE id = $2`,
-      [rotated.sessionId, session.id]
-    );
-
-    return {
-      accessToken: rotated.accessToken,
-      refreshToken: rotated.refreshToken,
-      sessionId: rotated.sessionId,
-    };
-  }, { role: 'system_auth' });
+      return {
+        accessToken: rotated.accessToken,
+        refreshToken: rotated.refreshToken,
+        sessionId: rotated.sessionId,
+      };
+    }, { role: 'system_auth' })
+  );
 }
 
 export async function logoutSession(userId: string, sessionId: string, allDevices: boolean) {
@@ -585,55 +684,120 @@ export async function logoutSession(userId: string, sessionId: string, allDevice
 export async function adminLogin(email: string, password: string, meta: SessionMeta) {
   const normalizedEmail = email.trim().toLowerCase();
 
-  return withTransaction(async (client) => {
-    const res = await client.query<{
-      id: string;
-      phone_number: string;
-      email: string;
-      password_hash: string | null;
-      role: UserRole;
-      is_active: boolean;
-    }>(
-      `SELECT id, phone_number, email, password_hash, role, is_active
-       FROM users
-       WHERE LOWER(email) = $1 AND role IN ('admin', 'super_admin') AND deleted_at IS NULL
-       LIMIT 1`,
-      [normalizedEmail]
-    );
+  return withKeyLock(`admin-login:${normalizedEmail}`, async () => {
+    // Commit failed-attempt increments & lockouts cleanly before throwing errors
+    const outcome = await withTransaction(async (client) => {
+      const res = await client.query<{
+        id: string;
+        phone_number: string;
+        email: string;
+        password_hash: string | null;
+        role: UserRole;
+        is_active: boolean;
+        admin_failed_login_attempts: number;
+        admin_locked_until: Date | null;
+      }>(
+        `SELECT id, phone_number, email, password_hash, role, is_active,
+                admin_failed_login_attempts, admin_locked_until
+         FROM users
+         WHERE LOWER(email) = $1 AND role IN ('admin', 'super_admin') AND deleted_at IS NULL
+         LIMIT 1`,
+        [normalizedEmail]
+      );
 
-    const admin = res.rows[0];
-    if (!admin || !admin.password_hash || !admin.is_active) {
-      throw new AppError('Invalid administrator credentials.', 401, 'INVALID_CREDENTIALS');
+      const admin = res.rows[0];
+      if (!admin || !admin.password_hash) {
+        // Constant-time dummy scrypt check prevents email timing enumeration
+        await verifyPassword(password, await getDummyPasswordHash());
+        return {
+          ok: false as const,
+          error: new AppError('Invalid administrator credentials.', 401, 'INVALID_CREDENTIALS'),
+        };
+      }
+
+      if (admin.admin_locked_until && new Date(admin.admin_locked_until).getTime() > Date.now()) {
+        await verifyPassword(password, await getDummyPasswordHash());
+        return {
+          ok: false as const,
+          error: new AppError(
+            'Administrator account is temporarily locked due to failed login attempts. Try again later.',
+            429,
+            'ADMIN_ACCOUNT_LOCKED'
+          ),
+        };
+      }
+
+      const valid = await verifyPassword(password, admin.password_hash);
+      if (!valid || !admin.is_active) {
+        const nextFailed = Number(admin.admin_failed_login_attempts ?? 0) + 1;
+        const shouldLock = nextFailed >= env.ADMIN_LOGIN_MAX_ATTEMPTS;
+        const lockedUntil = shouldLock
+          ? new Date(Date.now() + env.ADMIN_LOGIN_LOCKOUT_SECONDS * 1000)
+          : null;
+
+        await client.query(
+          `UPDATE users
+           SET admin_failed_login_attempts = $1,
+               admin_locked_until = COALESCE($2, admin_locked_until),
+               updated_at = NOW()
+           WHERE id = $3`,
+          [nextFailed, lockedUntil, admin.id]
+        );
+
+        if (shouldLock) {
+          return {
+            ok: false as const,
+            error: new AppError(
+              'Administrator account is temporarily locked due to failed login attempts. Try again later.',
+              429,
+              'ADMIN_ACCOUNT_LOCKED'
+            ),
+          };
+        }
+
+        return {
+          ok: false as const,
+          error: new AppError('Invalid administrator credentials.', 401, 'INVALID_CREDENTIALS'),
+        };
+      }
+
+      await client.query(
+        `UPDATE users
+         SET last_login_at = NOW(),
+             admin_failed_login_attempts = 0,
+             admin_locked_until = NULL,
+             updated_at = NOW()
+         WHERE id = $1`,
+        [admin.id]
+      );
+
+      const tokens = await createSessionTokens(
+        client,
+        { id: admin.id, phoneNumber: admin.phone_number, role: admin.role },
+        meta
+      );
+
+      return {
+        ok: true as const,
+        data: {
+          accessToken: tokens.accessToken,
+          refreshToken: tokens.refreshToken,
+          sessionId: tokens.sessionId,
+          admin: {
+            id: admin.id,
+            email: admin.email,
+            phoneNumber: admin.phone_number,
+            role: admin.role,
+          },
+        },
+      };
+    }, { role: 'system_auth' });
+
+    if (!outcome.ok) {
+      throw outcome.error;
     }
-
-    const valid = await verifyPassword(password, admin.password_hash);
-    if (!valid) {
-      throw new AppError('Invalid administrator credentials.', 401, 'INVALID_CREDENTIALS');
-    }
-
-    await client.query(
-      'UPDATE users SET last_login_at = NOW(), updated_at = NOW() WHERE id = $1',
-      [admin.id]
-    );
-
-    const tokens = await createSessionTokens(
-      client,
-      { id: admin.id, phoneNumber: admin.phone_number, role: admin.role },
-      meta
-    );
-
-    return {
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-      sessionId: tokens.sessionId,
-      admin: {
-        id: admin.id,
-        email: admin.email,
-        phoneNumber: admin.phone_number,
-        role: admin.role,
-      },
-    };
-  }, { role: 'system_auth' });
+    return outcome.data;
+  });
 }
 
 export async function getDriverAccount(userId: string) {
@@ -727,10 +891,11 @@ export async function upsertDriverProfile(userId: string, input: DriverProfileIn
       );
     }
 
-    const existing = await client.query<{ id: string }>(
-      'SELECT id FROM driver_profiles WHERE user_id = $1 LIMIT 1',
+    const existing = await client.query<{ id: string; profile_completed: boolean }>(
+      'SELECT id, profile_completed FROM driver_profiles WHERE user_id = $1 LIMIT 1',
       [userId]
     );
+    const wasProfileCompleted = Boolean(existing.rows[0]?.profile_completed);
 
     if (existing.rows.length === 0) {
       await client.query(
@@ -768,6 +933,17 @@ export async function upsertDriverProfile(userId: string, input: DriverProfileIn
     }
 
     if (input.preferredPlatformSlugs) {
+      // Allow initial platform selection during first-time profile setup; require active subscription thereafter
+      if (wasProfileCompleted) {
+        const currentSub = await getSubscriptionSummary(client, userId);
+        if (!currentSub.hasAccess) {
+          throw new AppError(
+            'An active trial or paid subscription is required to modify monitored platforms.',
+            403,
+            'SUBSCRIPTION_REQUIRED'
+          );
+        }
+      }
       const platforms = await client.query<{ id: string; slug: string }>(
         'SELECT id, slug FROM supported_platforms WHERE is_active = TRUE'
       );
@@ -825,13 +1001,13 @@ export async function deleteDriverAccount(userId: string) {
            is_active = FALSE,
            deleted_at = NOW(),
            updated_at = NOW()
-       WHERE id = $2 AND deleted_at IS NULL
+       WHERE id = $2 AND role = 'driver' AND deleted_at IS NULL
        RETURNING id`,
       [deletedPlaceholderPhone, userId]
     );
 
     if (res.rows.length === 0) {
-      throw new AppError('Account not found or already deleted.', 404, 'USER_NOT_FOUND');
+      throw new AppError('Driver account not found or cannot be deleted via this endpoint.', 404, 'USER_NOT_FOUND');
     }
 
     await client.query(

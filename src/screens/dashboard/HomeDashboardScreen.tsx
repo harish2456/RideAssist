@@ -54,9 +54,9 @@ export const HomeDashboardScreen: React.FC = () => {
   const isAssistantActive = RideAssistNative.isAvailable()
     ? Boolean(androidPermissions.assistantServiceActive)
     : preferences.assistantActive;
-  const isFloatingRunning = Boolean(
-    androidPermissions.floatingServiceRunning || preferences.floatingOverlayEnabled
-  );
+  const isFloatingRunning = RideAssistNative.isAvailable()
+    ? Boolean(androidPermissions.floatingServiceRunning)
+    : Boolean(preferences.floatingOverlayEnabled);
 
   const handleFloatingToggle = async (next: boolean) => {
     setFloatingError(null);

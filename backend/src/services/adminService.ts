@@ -1179,6 +1179,65 @@ export async function createAdminUser(input: {
   }, { role: 'system_auth' });
 }
 
+export async function recordAdminAuditLog(params: {
+  actorAdminId: string;
+  action: string;
+  targetType: string;
+  targetId?: string | null;
+  details?: Record<string, unknown>;
+  ipAddress?: string | null;
+}): Promise<void> {
+  await query(
+    `INSERT INTO admin_audit_logs (actor_admin_id, action, target_type, target_id, details, ip_address)
+     VALUES ($1, $2, $3, $4, $5::jsonb, $6)`,
+    [
+      params.actorAdminId,
+      params.action,
+      params.targetType,
+      params.targetId ?? null,
+      JSON.stringify(params.details ?? {}),
+      params.ipAddress?.slice(0, 64) ?? null,
+    ],
+    { userId: params.actorAdminId, role: 'system_auth' }
+  );
+}
+
+export async function listAdminAuditLogs(limit = 100) {
+  const safeLimit = Math.min(Math.max(1, Number.isFinite(limit) ? limit : 100), 500);
+  const res = await query<{
+    id: string;
+    actor_admin_id: string | null;
+    actor_email: string | null;
+    action: string;
+    target_type: string;
+    target_id: string | null;
+    details: Record<string, unknown>;
+    ip_address: string | null;
+    created_at: Date;
+  }>(
+    `SELECT l.id, l.actor_admin_id, u.email AS actor_email, l.action, l.target_type,
+            l.target_id, l.details, l.ip_address, l.created_at
+     FROM admin_audit_logs l
+     LEFT JOIN users u ON u.id = l.actor_admin_id
+     ORDER BY l.created_at DESC
+     LIMIT $1`,
+    [safeLimit],
+    { role: 'system_auth' }
+  );
+
+  return res.rows.map((r) => ({
+    id: r.id,
+    actorAdminId: r.actor_admin_id,
+    actorEmail: r.actor_email,
+    action: r.action,
+    targetType: r.target_type,
+    targetId: r.target_id,
+    details: r.details ?? {},
+    ipAddress: r.ip_address,
+    createdAt: new Date(r.created_at).toISOString(),
+  }));
+}
+
 export async function setAdminUserStatus(
   targetAdminId: string,
   actorAdminId: string,

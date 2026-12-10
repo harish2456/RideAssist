@@ -40,6 +40,16 @@ export function errorHandler(err: unknown, req: Request, res: Response, _next: N
     });
     return;
   }
+  if (pgErr?.code === '22P02') {
+    res.status(400).json({
+      success: false,
+      error: {
+        code: 'INVALID_IDENTIFIER',
+        message: 'Invalid identifier format.',
+      },
+    });
+    return;
+  }
 
   logger.error('Unhandled request error', {
     method: req.method,

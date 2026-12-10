@@ -94,33 +94,35 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
         </View>
       </Card>
 
-      <Card style={{ gap: spacing.md }}>
-        <Text style={[typography.h3, { color: palette.textPrimary }]}>API Server Endpoint</Text>
-        <Text style={[typography.caption, { color: palette.textMuted }]}>
-          Android emulator default is http://10.0.2.2:4000/api/v1. Use HTTPS in staging/production.
-        </Text>
-        <TextInput
-          value={apiUrl}
-          onChangeText={(t) => {
-            setApiUrl(t);
-            setSavedUrl(false);
-          }}
-          autoCapitalize="none"
-          autoCorrect={false}
-          style={[
-            styles.input,
-            { backgroundColor: palette.background, borderColor: palette.border, color: palette.textPrimary },
-          ]}
-        />
-        <PrimaryButton label="Save Server Endpoint" variant="outline" onPress={handleSaveApi} />
-        {savedUrl ? (
-          <InfoBanner
-            title="Endpoint Saved"
-            description={`API requests will now target ${apiUrl}`}
-            tone="success"
+      {typeof __DEV__ !== 'undefined' && __DEV__ ? (
+        <Card style={{ gap: spacing.md }}>
+          <Text style={[typography.h3, { color: palette.textPrimary }]}>API Server Endpoint (Dev Only)</Text>
+          <Text style={[typography.caption, { color: palette.textMuted }]}>
+            Android emulator default is http://10.0.2.2:4000/api/v1. Release builds always enforce HTTPS.
+          </Text>
+          <TextInput
+            value={apiUrl}
+            onChangeText={(t) => {
+              setApiUrl(t);
+              setSavedUrl(false);
+            }}
+            autoCapitalize="none"
+            autoCorrect={false}
+            style={[
+              styles.input,
+              { backgroundColor: palette.background, borderColor: palette.border, color: palette.textPrimary },
+            ]}
           />
-        ) : null}
-      </Card>
+          <PrimaryButton label="Save Server Endpoint" variant="outline" onPress={handleSaveApi} />
+          {savedUrl ? (
+            <InfoBanner
+              title="Endpoint Saved"
+              description={`API requests will now target ${apiUrl}`}
+              tone="success"
+            />
+          ) : null}
+        </Card>
+      ) : null}
     </ScreenContainer>
   );
 };

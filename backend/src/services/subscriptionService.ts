@@ -1,6 +1,6 @@
+import crypto from 'crypto';
 import { query, QueryExecutor, withTransaction } from '../config/database';
 import { env } from '../config/env';
-import { hmacSha256, timingSafeEqualHex } from '../utils/crypto';
 import { AppError } from '../utils/errors';
 
 export type SubscriptionStatus =
@@ -12,7 +12,9 @@ export type SubscriptionStatus =
   | 'pending_payment';
 
 export interface SignedEntitlementLease {
-  version: 1;
+  version: 2;
+  algorithm: 'ES256';
+  leaseId: string;
   userId: string;
   subscriptionId: string | null;
   planCode: string;
@@ -44,9 +46,65 @@ export interface AuthoritativeSubscription {
   entitlement: SignedEntitlementLease;
 }
 
-function canonicalLeasePayload(lease: Omit<SignedEntitlementLease, 'signature'>): string {
+let cachedAsymmetricKeys: { privateKey: crypto.KeyObject; publicKey: crypto.KeyObject; publicKeySpkiBase64: string } | null = null;
+
+function decodePemOrBase64(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.includes('-----BEGIN')) {
+    return trimmed.replace(/\\n/g, '\n');
+  }
+  return Buffer.from(trimmed, 'base64').toString('utf8');
+}
+
+function getEntitlementKeyPair(): {
+  privateKey: crypto.KeyObject;
+  publicKey: crypto.KeyObject;
+  publicKeySpkiBase64: string;
+} {
+  if (cachedAsymmetricKeys) {
+    return cachedAsymmetricKeys;
+  }
+
+  if (env.ENTITLEMENT_SIGNING_PRIVATE_KEY) {
+    const privatePem = decodePemOrBase64(env.ENTITLEMENT_SIGNING_PRIVATE_KEY);
+    const privateKey = crypto.createPrivateKey(privatePem);
+    const publicKey = env.ENTITLEMENT_SIGNING_PUBLIC_KEY
+      ? crypto.createPublicKey(decodePemOrBase64(env.ENTITLEMENT_SIGNING_PUBLIC_KEY))
+      : crypto.createPublicKey(privateKey);
+    const publicKeySpkiBase64 = publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
+    cachedAsymmetricKeys = { privateKey, publicKey, publicKeySpkiBase64 };
+    return cachedAsymmetricKeys;
+  }
+
+  if (env.NODE_ENV === 'production' || env.NODE_ENV === 'staging') {
+    throw new AppError(
+      'ENTITLEMENT_SIGNING_PRIVATE_KEY is required in staging/production.',
+      500,
+      'ENTITLEMENT_KEY_MISSING'
+    );
+  }
+
+  // Ephemeral runtime ECDSA P-256 keypair strictly for local dev/test (zero private keys embedded in source)
+  const generated = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+  const publicKeySpkiBase64 = generated.publicKey
+    .export({ type: 'spki', format: 'der' })
+    .toString('base64');
+  cachedAsymmetricKeys = {
+    privateKey: generated.privateKey,
+    publicKey: generated.publicKey,
+    publicKeySpkiBase64,
+  };
+  return cachedAsymmetricKeys;
+}
+
+export function getEntitlementPublicKeySpkiBase64(): string {
+  return getEntitlementKeyPair().publicKeySpkiBase64;
+}
+
+export function canonicalLeasePayload(lease: Omit<SignedEntitlementLease, 'signature'>): string {
   return [
-    lease.version,
+    `v${lease.version}`,
+    lease.leaseId,
     lease.userId,
     lease.subscriptionId ?? 'none',
     lease.planCode,
@@ -62,33 +120,76 @@ function canonicalLeasePayload(lease: Omit<SignedEntitlementLease, 'signature'>)
 
 export function signEntitlementLease(
   payload: Omit<SignedEntitlementLease, 'signature'>,
-  secret = env.ENTITLEMENT_SIGNING_SECRET
+  privateKeyOverride?: crypto.KeyObject
 ): SignedEntitlementLease {
-  const signature = hmacSha256(canonicalLeasePayload(payload), secret);
+  const signingKey = privateKeyOverride ?? getEntitlementKeyPair().privateKey;
+  const canonical = canonicalLeasePayload(payload);
+  // Standard ASN.1 DER Base64 ECDSA-SHA256 signature — natively verifiable on Android API 24–36 via SHA256withECDSA
+  const signature = crypto.sign('sha256', Buffer.from(canonical, 'utf8'), signingKey).toString('base64');
   return { ...payload, signature };
 }
 
 /**
- * Verifies a signed entitlement lease using monotonic elapsed time since lease issuance,
- * preventing device wall-clock rollback attacks and bounding offline access to a strict grace window.
+ * Verifies an asymmetric ECDSA P-256 server-signed entitlement lease using monotonic elapsed time
+ * and account identity binding, defeating local tampering, clock rollback, and cross-account replay.
  */
 export function verifySignedEntitlementLease(
   lease: SignedEntitlementLease,
   monotonicElapsedMs: number,
-  secret = env.ENTITLEMENT_SIGNING_SECRET
+  expectedUserId?: string,
+  publicKeyOverride?: crypto.KeyObject | string
 ): { valid: boolean; reason: string; effectiveRemainingSeconds: number } {
-  if (!lease || lease.version !== 1 || !lease.signature) {
+  if (
+    !lease ||
+    lease.version !== 2 ||
+    lease.algorithm !== 'ES256' ||
+    !lease.leaseId ||
+    !lease.userId ||
+    !lease.signature
+  ) {
     return { valid: false, reason: 'MALFORMED_LEASE', effectiveRemainingSeconds: 0 };
   }
 
+  if (expectedUserId && lease.userId !== expectedUserId) {
+    return { valid: false, reason: 'ACCOUNT_MISMATCH', effectiveRemainingSeconds: 0 };
+  }
+
+  let verifyKey: crypto.KeyObject;
+  if (!publicKeyOverride) {
+    verifyKey = getEntitlementKeyPair().publicKey;
+  } else if (typeof publicKeyOverride === 'string') {
+    verifyKey = crypto.createPublicKey({
+      key: Buffer.from(publicKeyOverride, 'base64'),
+      format: 'der',
+      type: 'spki',
+    });
+  } else {
+    verifyKey = publicKeyOverride;
+  }
+
   const { signature, ...unsigned } = lease;
-  const expectedSig = hmacSha256(canonicalLeasePayload(unsigned), secret);
-  if (!timingSafeEqualHex(expectedSig, signature)) {
+  const canonical = canonicalLeasePayload(unsigned);
+  let sigOk = false;
+  try {
+    sigOk = crypto.verify(
+      'sha256',
+      Buffer.from(canonical, 'utf8'),
+      verifyKey,
+      Buffer.from(signature, 'base64')
+    );
+  } catch {
+    sigOk = false;
+  }
+  if (!sigOk) {
     return { valid: false, reason: 'INVALID_LEASE_SIGNATURE', effectiveRemainingSeconds: 0 };
   }
 
   if (!lease.hasAccess || (lease.status !== 'trial' && lease.status !== 'active')) {
     return { valid: false, reason: 'NO_ACTIVE_ENTITLEMENT', effectiveRemainingSeconds: 0 };
+  }
+
+  if (lease.expiresAtMs <= lease.serverNowMs || lease.remainingSeconds <= 0) {
+    return { valid: false, reason: 'LEASE_EXPIRED', effectiveRemainingSeconds: 0 };
   }
 
   // Negative or non-finite monotonic elapsed time indicates tampering or reboot anomaly
@@ -176,7 +277,9 @@ export async function getAuthoritativeSubscription(
     const sub = subRes.rows[0];
     if (!sub) {
       const lease = signEntitlementLease({
-        version: 1,
+        version: 2,
+        algorithm: 'ES256',
+        leaseId: crypto.randomUUID(),
         userId,
         subscriptionId: null,
         planCode: 'none',
@@ -249,7 +352,9 @@ export async function getAuthoritativeSubscription(
       : 0;
 
     const lease = signEntitlementLease({
-      version: 1,
+      version: 2,
+      algorithm: 'ES256',
+      leaseId: crypto.randomUUID(),
       userId,
       subscriptionId: sub.id,
       planCode: sub.plan_code,

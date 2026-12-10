@@ -5,6 +5,7 @@ import {
   evaluateFareThreshold,
   evaluateRouteMatch,
   extractFareFromNotificationText,
+  extractRouteLocations,
   FareComparisonMethod,
   identifyPlatform,
   validateNotificationTimestamp,
@@ -324,12 +325,19 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
     };
   }
 
+  const extractedRoute =
+    !input.pickupInfo?.trim() || !input.dropInfo?.trim()
+      ? extractRouteLocations(input.rawTitle, input.rawBody)
+      : { pickupLocation: null, destinationLocation: null };
+  const normalizedPickup = input.pickupInfo?.trim() || extractedRoute.pickupLocation || null;
+  const normalizedDrop = input.dropInfo?.trim() || extractedRoute.destinationLocation || null;
+
   const routeEval = evaluateRouteMatch({
     locationFilterEnabled: prefs.locationFilterEnabled,
     fromLocation: prefs.fromLocation,
     toLocation: prefs.toLocation,
-    pickupInfo: input.pickupInfo,
-    dropInfo: input.dropInfo,
+    pickupInfo: normalizedPickup,
+    dropInfo: normalizedDrop,
     rawText: `${input.rawTitle ?? ''} ${input.rawBody ?? ''}`.trim(),
   });
   const finalEligible = evalResult.isEligible && routeEval.passes;
@@ -339,7 +347,7 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
     computeNotificationDedupeKey({
       platformKey: resolvedSlug ?? resolvedPlatformName,
       detectedFareInr: evalResult.detectedFareInr,
-      pickupInfo: input.pickupInfo ?? null,
+      pickupInfo: normalizedPickup,
       timestampMs: tsCheck.timestamp.getTime(),
     });
 
@@ -382,12 +390,17 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
       ? 'eligible_alerted'
       : 'filtered_below_min';
 
+    const hasFullRoute = Boolean(normalizedPickup && normalizedDrop);
+    const parsingStatus = hasFullRoute ? 'parsed_full' : 'parsed_fare_only';
+    const extractionConfidence = hasFullRoute ? 0.9 : normalizedPickup || normalizedDrop ? 0.75 : 0.6;
+
     const notifRes = await client.query<{ id: string; received_at: Date }>(
       `INSERT INTO ride_notifications
         (user_id, platform_id, platform_name, source_type, dedupe_key, detected_fare_inr,
          applied_min_fare_inr, applied_comparison_method, route_match_status, is_eligible,
-         pickup_info, drop_info, estimated_distance_km, estimated_duration_min, raw_title, notification_timestamp)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16)
+         pickup_info, drop_info, estimated_distance_km, estimated_duration_min, raw_title,
+         notification_timestamp, extraction_confidence, parsing_status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
        RETURNING id, received_at`,
       [
         userId,
@@ -400,12 +413,14 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
         prefs.fareComparisonMethod,
         routeEval.status,
         finalEligible,
-        input.pickupInfo ?? null,
-        input.dropInfo ?? null,
+        normalizedPickup,
+        normalizedDrop,
         input.estimatedDistanceKm ?? null,
         input.estimatedDurationMin ?? null,
         input.rawTitle ?? null,
         tsCheck.timestamp,
+        extractionConfidence,
+        parsingStatus,
       ]
     );
 
@@ -423,8 +438,8 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
         resolvedPlatformName,
         evalResult.detectedFareInr,
         activityStatus,
-        input.pickupInfo ?? null,
-        input.dropInfo ?? null,
+        normalizedPickup,
+        normalizedDrop,
         input.estimatedDistanceKm ?? null,
         input.estimatedDurationMin ?? null,
         istDateStr,
@@ -463,6 +478,10 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
       platformSlug: resolvedSlug,
       notificationFormatVerified: false,
       detectedFareInr: evalResult.detectedFareInr,
+      pickupInfo: normalizedPickup,
+      dropInfo: normalizedDrop,
+      extractionConfidence,
+      parsingStatus,
       appliedMinimumFareInr: prefs.minimumFareInr,
       appliedComparisonMethod: prefs.fareComparisonMethod,
       routeMatchStatus: routeEval.status,

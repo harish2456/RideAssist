@@ -32,7 +32,12 @@ const rawEnvSchema = z.object({
   JWT_REFRESH_TTL: z.string().default('30d'),
   OTP_HMAC_SECRET: z.string().optional().default(''),
   ENTITLEMENT_SIGNING_SECRET: z.string().optional().default(''),
+  ENTITLEMENT_SIGNING_PRIVATE_KEY: z.string().optional().default(''),
+  ENTITLEMENT_SIGNING_PUBLIC_KEY: z.string().optional().default(''),
   ENTITLEMENT_OFFLINE_GRACE_SECONDS: z.coerce.number().int().min(60).max(7200).default(1800),
+  REDIS_URL: z.string().optional().default(''),
+  ADMIN_LOGIN_MAX_ATTEMPTS: z.coerce.number().int().min(3).max(15).default(5),
+  ADMIN_LOGIN_LOCKOUT_SECONDS: z.coerce.number().int().min(60).max(3600).default(900),
 
   RAZORPAY_KEY_ID: z.string().optional().default(''),
   RAZORPAY_KEY_SECRET: z.string().optional().default(''),
@@ -77,7 +82,12 @@ export interface AppEnv {
   JWT_REFRESH_TTL: string;
   OTP_HMAC_SECRET: string;
   ENTITLEMENT_SIGNING_SECRET: string;
+  ENTITLEMENT_SIGNING_PRIVATE_KEY: string;
+  ENTITLEMENT_SIGNING_PUBLIC_KEY: string;
   ENTITLEMENT_OFFLINE_GRACE_SECONDS: number;
+  REDIS_URL: string;
+  ADMIN_LOGIN_MAX_ATTEMPTS: number;
+  ADMIN_LOGIN_LOCKOUT_SECONDS: number;
   RAZORPAY_KEY_ID: string;
   RAZORPAY_KEY_SECRET: string;
   RAZORPAY_WEBHOOK_SECRET: string;
@@ -143,9 +153,6 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
       : d.DB_ENFORCE_RLS === 'true';
 
   if (isStrictEnv) {
-    if (d.NODE_ENV === 'production' && !dbEnforceRls) {
-      throw new Error('DB_ENFORCE_RLS cannot be disabled in production.');
-    }
     if (!databaseUrl || d.USE_IN_MEMORY_DB) {
       throw new Error('DATABASE_URL must be configured and USE_IN_MEMORY_DB must be false in staging/production.');
     }
@@ -186,6 +193,12 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     }
     if (d.NODE_ENV === 'production' && corsOrigins.some((o) => !o.startsWith('https://'))) {
       throw new Error('All CORS_ALLOWED_ORIGINS must use https:// in production.');
+    }
+    if (!dbEnforceRls) {
+      throw new Error('DB_ENFORCE_RLS cannot be disabled in staging or production.');
+    }
+    if (!d.ENTITLEMENT_SIGNING_PRIVATE_KEY || looksLikePlaceholder(d.ENTITLEMENT_SIGNING_PRIVATE_KEY)) {
+      throw new Error('ENTITLEMENT_SIGNING_PRIVATE_KEY (ECDSA P-256 PEM or base64 PKCS8) is required in staging/production.');
     }
   } else if (jwtAccessSecret === jwtRefreshSecret) {
     throw new Error('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct.');

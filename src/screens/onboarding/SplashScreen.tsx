@@ -9,6 +9,9 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Splash'>;
 
 export const SplashScreen: React.FC<Props> = ({ navigation }) => {
   const bootstrapping = useAppStore((s) => s.bootstrapping);
+  const onboardingCompleted = useAppStore((s) => s.onboardingCompleted);
+  const isAuthenticated = useAppStore((s) => s.isAuthenticated);
+  const user = useAppStore((s) => s.user);
   const scale = useRef(new Animated.Value(0.8)).current;
   const opacity = useRef(new Animated.Value(0)).current;
 
@@ -22,10 +25,16 @@ export const SplashScreen: React.FC<Props> = ({ navigation }) => {
   useEffect(() => {
     if (bootstrapping) return;
     const timer = setTimeout(() => {
-      navigation.replace('MainTabs');
+      if (isAuthenticated && user) {
+        navigation.replace(user.profileCompleted ? 'MainTabs' : 'DriverProfileSetup');
+      } else if (!onboardingCompleted) {
+        navigation.replace('Welcome');
+      } else {
+        navigation.replace('Login');
+      }
     }, 450);
     return () => clearTimeout(timer);
-  }, [bootstrapping, navigation]);
+  }, [bootstrapping, isAuthenticated, navigation, onboardingCompleted, user]);
 
   return (
     <View style={styles.container}>

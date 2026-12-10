@@ -12,14 +12,31 @@ import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Permitted Android NotificationListenerService for companion ride fare & route filtering.
- * Strictly reads notifications only from driver-enabled packages while active and entitled.
- * Uses non-blocking Handler.postDelayed for configured 1-5s notification timing with deduplication.
+ * Strictly reads notifications only from driver-enabled packages while active and server-entitled.
+ * API 24–36 safe (no java.time.Instant), non-blocking 1–5s Handler.postDelayed dispatch,
+ * structured platform-aware fare & pickup/destination extraction, and live connection tracking.
  * Never simulates taps, never uses AccessibilityService, and never auto-accepts rides.
  */
 class RideNotificationListenerService : NotificationListenerService() {
+    companion object {
+        @Volatile
+        var isListenerConnected: Boolean = false
+            private set
+    }
+
     private val recentFingerprints = ConcurrentHashMap<String, Long>()
     private val dedupeWindowMs = 30_000L
     private val dispatchHandler = Handler(Looper.getMainLooper())
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        isListenerConnected = true
+    }
+
+    override fun onListenerDisconnected() {
+        isListenerConnected = false
+        super.onListenerDisconnected()
+    }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         if (sbn == null) return
@@ -41,28 +58,25 @@ class RideNotificationListenerService : NotificationListenerService() {
         }
 
         val enabledPackages = RideAssistConfigStore.getEnabledPackages(this)
-        if (!enabledPackages.contains(pkg)) return
+        val pkgLower = pkg.lowercase(Locale.US)
+        if (!enabledPackages.any { it.equals(pkgLower, ignoreCase = true) }) return
 
         val extras = sbn.notification.extras
         val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
-        val text = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
-            ?: extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        val bigText = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+        val regularText = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+        val subText = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+        val textLines = extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
+            ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
+            ?.joinToString("\n")
+        val bodyParts = listOfNotNull(
+            bigText?.takeIf { it.isNotBlank() } ?: regularText?.takeIf { it.isNotBlank() },
+            textLines?.takeIf { it.isNotBlank() && it != bigText && it != regularText },
+            subText?.takeIf { it.isNotBlank() }
+        )
+        val combinedBody = bodyParts.joinToString("\n").ifBlank { null }
 
-        val fareInr = RideAssistFareParser.extractFareInr(title, text) ?: return
         val now = System.currentTimeMillis()
-
-        // Periodically prune stale fingerprints to prevent memory growth across long driving shifts
-        if (recentFingerprints.size > 200) {
-            recentFingerprints.entries.removeIf { (_, ts) -> (now - ts) > dedupeWindowMs }
-        }
-
-        val fingerprint = "$pkg|${String.format(Locale.US, "%.2f", fareInr)}"
-        val lastSeen = recentFingerprints[fingerprint]
-        if (lastSeen != null && (now - lastSeen) < dedupeWindowMs) {
-            return
-        }
-        recentFingerprints[fingerprint] = now
-
         val minFare = RideAssistConfigStore.getMinimumFare(this)
         val comparisonMethod = RideAssistConfigStore.getComparisonMethod(this)
         val delaySeconds = RideAssistConfigStore.getNotificationDelaySeconds(this)
@@ -70,34 +84,61 @@ class RideNotificationListenerService : NotificationListenerService() {
         val fromLocation = RideAssistConfigStore.getFromLocation(this)
         val toLocation = RideAssistConfigStore.getToLocation(this)
 
-        val fareEligible = RideAssistFareParser.isEligible(fareInr, minFare, comparisonMethod)
-        val routeEval = RideAssistFareParser.evaluateRouteMatch(
+        val parsed = RideAssistFareParser.parseNotification(
+            packageName = pkg,
+            title = title,
+            body = combinedBody,
+            timestampMs = now,
             locationFilterEnabled = locationFilterEnabled,
             fromLocation = fromLocation,
-            toLocation = toLocation,
-            pickupInfo = null,
-            dropInfo = null,
-            rawText = "${title.orEmpty()} ${text.orEmpty()}".trim()
+            toLocation = toLocation
         )
-        val finalEligible = fareEligible && routeEval.passes
+        val fareInr = parsed.detectedFareInr ?: return
 
-        val platformInfo = RideAssistFareParser.identifyPlatform(pkg)
-        val platformSlug = platformInfo?.first ?: "unknown"
-        val platformName = platformInfo?.second ?: pkg
+        // Periodically prune stale fingerprints safely without API 24+ collection surprises
+        if (recentFingerprints.size > 200) {
+            val iter = recentFingerprints.entries.iterator()
+            while (iter.hasNext()) {
+                val entry = iter.next()
+                if ((now - entry.value) > dedupeWindowMs) {
+                    iter.remove()
+                }
+            }
+        }
+
+        val pickupFingerprint = parsed.pickupLocation?.lowercase(Locale.US)?.take(40).orEmpty()
+        val dropFingerprint = parsed.destinationLocation?.lowercase(Locale.US)?.take(40).orEmpty()
+        val fingerprint = "$pkgLower|${String.format(Locale.US, "%.2f", fareInr)}|$pickupFingerprint|$dropFingerprint"
+        val lastSeen = recentFingerprints[fingerprint]
+        if (lastSeen != null && (now - lastSeen) < dedupeWindowMs) {
+            return
+        }
+        recentFingerprints[fingerprint] = now
+
+        val fareEligible = RideAssistFareParser.isEligible(fareInr, minFare, comparisonMethod)
+        val routePasses = parsed.routeMatchStatus == RouteMatchStatus.NOT_APPLICABLE ||
+            parsed.routeMatchStatus == RouteMatchStatus.MATCHED
+        val finalEligible = fareEligible && routePasses
 
         val eventPayload = Arguments.createMap().apply {
-            putString("platformSlug", platformSlug)
-            putString("platformName", platformName)
+            putString("platformSlug", parsed.platformSlug)
+            putString("platformName", parsed.platformName)
             putString("packageName", pkg)
             putDouble("detectedFareInr", fareInr)
+            putString("currency", parsed.currency)
             putInt("appliedMinimumFareInr", minFare)
             putString("appliedComparisonMethod", comparisonMethod)
-            putString("routeMatchStatus", routeEval.status.wireValue)
+            putString("routeMatchStatus", parsed.routeMatchStatus.wireValue)
+            putString("parsingStatus", parsed.parsingStatus.wireValue)
+            putDouble("extractionConfidence", parsed.extractionConfidence)
             putInt("notificationDelaySeconds", delaySeconds)
             putBoolean("isEligible", finalEligible)
             putBoolean("shouldAlertDriver", finalEligible)
-            putString("pickupInfo", text?.take(120))
-            putString("receivedAt", java.time.Instant.ofEpochMilli(now).toString())
+            if (parsed.pickupLocation != null) putString("pickupInfo", parsed.pickupLocation)
+            if (parsed.destinationLocation != null) putString("dropInfo", parsed.destinationLocation)
+            putString("rawTitle", title?.take(200))
+            putString("rawBody", combinedBody?.take(500))
+            putString("receivedAt", parsed.notificationTimestamp)
         }
         RideAssistEventBus.emit("RideAssistNotificationDetected", eventPayload)
 
@@ -110,28 +151,27 @@ class RideNotificationListenerService : NotificationListenerService() {
 
                 RideAssistAlertNotifier.postEligibleRideAlert(
                     context = this,
-                    platformName = platformName,
+                    platformName = parsed.platformName,
                     packageName = pkg,
                     fareInr = fareInr,
-                    pickupInfo = text?.take(120),
-                    dropInfo = null
+                    pickupInfo = parsed.pickupLocation,
+                    dropInfo = parsed.destinationLocation
                 )
 
-                if (RideAssistForegroundService.isRunning) {
-                    val updateIntent = Intent(this, RideAssistForegroundService::class.java).apply {
-                        action = RideAssistForegroundService.ACTION_UPDATE_ALERT
-                        putExtra("platformName", platformName)
-                        putExtra("packageName", pkg)
-                        putExtra("fareInr", fareInr)
-                        putExtra("pickupInfo", text?.take(120))
-                    }
-                    startService(updateIntent)
-                }
+                // Safe in-process alert dispatch to running overlay without background startService() crash risk
+                RideAssistForegroundService.dispatchAlertToRunningOverlay(
+                    platformName = parsed.platformName,
+                    packageName = pkg,
+                    fareInr = fareInr,
+                    pickupInfo = parsed.pickupLocation,
+                    dropInfo = parsed.destinationLocation
+                )
             }, delayMs)
         }
     }
 
     override fun onDestroy() {
+        isListenerConnected = false
         dispatchHandler.removeCallbacksAndMessages(null)
         super.onDestroy()
     }

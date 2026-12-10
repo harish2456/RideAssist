@@ -15,8 +15,9 @@ export const OtpVerificationScreen: React.FC<Props> = ({ navigation, route }) =>
   const { palette } = useTheme();
   const setSessionAfterAuth = useAppStore((s) => s.setSessionAfterAuth);
 
-  const [otp, setOtp] = useState(initialDevOtp ?? '');
-  const [devOtpHint, setDevOtpHint] = useState(initialDevOtp);
+  const isDevMode = typeof __DEV__ !== 'undefined' && __DEV__;
+  const [otp, setOtp] = useState(isDevMode ? (initialDevOtp ?? '') : '');
+  const [devOtpHint, setDevOtpHint] = useState(isDevMode ? initialDevOtp : undefined);
   const [resendTimer, setResendTimer] = useState(30);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -58,8 +59,10 @@ export const OtpVerificationScreen: React.FC<Props> = ({ navigation, route }) =>
     setError(null);
     try {
       const res = await rideAssistApi.requestOtp(phoneNumber, purpose);
-      setDevOtpHint(res.devOtp);
-      if (res.devOtp) setOtp(res.devOtp);
+      if (isDevMode) {
+        setDevOtpHint(res.devOtp);
+        if (res.devOtp) setOtp(res.devOtp);
+      }
       setResendTimer(30);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Unable to resend OTP.');

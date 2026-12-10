@@ -73,5 +73,6 @@ router.patch(
   validateBody(adminToggleAdminUserSchema),
   adminController.toggleAdminUserStatus
 );
+router.get('/audit-logs', requireRole('super_admin'), adminController.listAuditLogs);
 
 export default router;

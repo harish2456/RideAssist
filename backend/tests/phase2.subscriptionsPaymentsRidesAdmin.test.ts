@@ -129,17 +129,24 @@ describe('Phase 2 — Subscriptions, Razorpay Payments, Rides, Analytics & Admin
     expect(currentRes.body.data.hasAccess).toBe(true);
 
     const lease = currentRes.body.data.entitlement;
-    expect(lease.signature).toHaveLength(64);
+    expect(lease.version).toBe(2);
+    expect(lease.algorithm).toBe('ES256');
+    expect(lease.leaseId).toBeTruthy();
+    expect(lease.signature.length).toBeGreaterThanOrEqual(64);
     expect(lease.maxOfflineGraceSeconds).toBeLessThanOrEqual(1800);
 
-    // Valid within offline grace window
-    expect(verifySignedEntitlementLease(lease, 60_000).valid).toBe(true);
+    // Valid within offline grace window & matching account
+    expect(verifySignedEntitlementLease(lease, 60_000, driverId).valid).toBe(true);
+    // Different-account lease rejected
+    expect(verifySignedEntitlementLease(lease, 60_000, '00000000-0000-0000-0000-000000000000').reason).toBe(
+      'ACCOUNT_MISMATCH'
+    );
     // Negative monotonic elapsed time (clock rollback / tampering) rejected
-    expect(verifySignedEntitlementLease(lease, -5_000).reason).toBe('CLOCK_ANOMALY_DETECTED');
+    expect(verifySignedEntitlementLease(lease, -5_000, driverId).reason).toBe('CLOCK_ANOMALY_DETECTED');
     // Offline grace exceeded rejected
-    expect(verifySignedEntitlementLease(lease, 2000 * 1000).reason).toBe('OFFLINE_GRACE_EXCEEDED');
+    expect(verifySignedEntitlementLease(lease, 2000 * 1000, driverId).reason).toBe('OFFLINE_GRACE_EXCEEDED');
     // Tampered lease rejected
-    expect(verifySignedEntitlementLease({ ...lease, remainingSeconds: 999999 }, 1000).reason).toBe(
+    expect(verifySignedEntitlementLease({ ...lease, remainingSeconds: 999999 }, 1000, driverId).reason).toBe(
       'INVALID_LEASE_SIGNATURE'
     );
   });

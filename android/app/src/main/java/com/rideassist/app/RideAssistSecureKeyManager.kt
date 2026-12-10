@@ -4,7 +4,10 @@ import android.content.Context
 import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.Base64
+import java.security.KeyFactory
 import java.security.KeyStore
+import java.security.Signature
+import java.security.spec.X509EncodedKeySpec
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
 import javax.crypto.Mac
@@ -12,9 +15,11 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /**
- * Hardware-backed AndroidKeyStore manager providing:
+ * Hardware-backed AndroidKeyStore & asymmetric ECDSA P-256 verifier providing:
  * 1. AES-256-GCM encryption for JWT access/refresh tokens in private SharedPreferences.
- * 2. HMAC-SHA256 signing/verification for tamper-resistant native entitlement leases.
+ * 2. Asymmetric ECDSA P-256 (SHA256withECDSA) server entitlement lease verification using a pinned public key.
+ * 3. Local AndroidKeyStore HMAC-SHA256 integrity binding for monotonic elapsedRealtime & bootCount.
+ * Never embeds any private signing key in the Android application.
  */
 object RideAssistSecureKeyManager {
     private const val ANDROID_KEYSTORE = "AndroidKeyStore"
@@ -22,6 +27,40 @@ object RideAssistSecureKeyManager {
     private const val LEASE_HMAC_ALIAS = "rideassist_entitlement_hmac_v1"
     private const val VAULT_PREFS = "rideassist_encrypted_token_vault"
     private const val GCM_TAG_BITS = 128
+
+    private fun decodeBase64(input: String): ByteArray {
+        return try {
+            Base64.decode(input.trim(), Base64.DEFAULT)
+        } catch (_: Throwable) {
+            // Pure-JVM fallback for local JUnit tests where android.util.Base64 is stubbed
+            java.util.Base64.getDecoder().decode(input.trim())
+        }
+    }
+
+    /**
+     * Verifies a backend-signed ECDSA P-256 (ASN.1 DER Base64) entitlement lease signature
+     * against a Base64-encoded SPKI X.509 public key. Fails closed on any error.
+     */
+    fun verifyServerLeaseSignature(
+        canonicalPayload: String,
+        signatureBase64: String,
+        spkiPublicKeyBase64: String
+    ): Boolean {
+        if (canonicalPayload.isBlank() || signatureBase64.isBlank() || spkiPublicKeyBase64.isBlank()) {
+            return false
+        }
+        return try {
+            val keyBytes = decodeBase64(spkiPublicKeyBase64)
+            val sigBytes = decodeBase64(signatureBase64)
+            val publicKey = KeyFactory.getInstance("EC").generatePublic(X509EncodedKeySpec(keyBytes))
+            val verifier = Signature.getInstance("SHA256withECDSA")
+            verifier.initVerify(publicKey)
+            verifier.update(canonicalPayload.toByteArray(Charsets.UTF_8))
+            verifier.verify(sigBytes)
+        } catch (_: Throwable) {
+            false
+        }
+    }
 
     private fun getOrCreateAesKey(): SecretKey {
         val ks = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
@@ -59,18 +98,23 @@ object RideAssistSecureKeyManager {
         }.generateKey()
     }
 
-    fun signPayload(payload: String): String {
-        val mac = Mac.getInstance("HmacSHA256")
-        mac.init(getOrCreateHmacKey())
-        val bytes = mac.doFinal(payload.toByteArray(Charsets.UTF_8))
-        return Base64.encodeToString(bytes, Base64.NO_WRAP)
+    fun signPayload(payload: String): String? {
+        return try {
+            val mac = Mac.getInstance("HmacSHA256")
+            mac.init(getOrCreateHmacKey())
+            val bytes = mac.doFinal(payload.toByteArray(Charsets.UTF_8))
+            Base64.encodeToString(bytes, Base64.NO_WRAP)
+        } catch (_: Throwable) {
+            null
+        }
     }
 
     fun verifyPayload(payload: String, expectedBase64: String): Boolean {
+        if (expectedBase64.isBlank()) return false
         return try {
-            val computed = signPayload(payload)
+            val computed = signPayload(payload) ?: return false
             constantTimeEquals(computed, expectedBase64)
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             false
         }
     }

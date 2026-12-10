@@ -64,13 +64,13 @@ export async function applyTransactionRlsContext(
 ): Promise<void> {
   if (isUsingInMemoryDb()) return;
   const ctx = explicitCtx ?? getDbContext();
-  if (!ctx) return;
+  if (!ctx && !env.DB_ENFORCE_RLS) return;
 
   if (env.DB_ENFORCE_RLS && /^[a-z_][a-z0-9_]*$/i.test(env.DB_RLS_ROLE)) {
     await client.query(`SET LOCAL ROLE ${env.DB_RLS_ROLE}`);
   }
-  await client.query(`SELECT set_config('app.current_user_id', $1, true)`, [ctx.userId ?? '']);
-  await client.query(`SELECT set_config('app.current_user_role', $1, true)`, [ctx.role]);
+  await client.query(`SELECT set_config('app.current_user_id', $1, true)`, [ctx?.userId ?? '']);
+  await client.query(`SELECT set_config('app.current_user_role', $1, true)`, [ctx?.role ?? 'anonymous']);
 }
 
 export async function withTransaction<T>(
@@ -99,7 +99,7 @@ export async function query<T extends QueryResultRow = QueryResultRow>(
   rlsCtx?: DbRlsContext
 ): Promise<QueryResult<T>> {
   const ctx = rlsCtx ?? getDbContext();
-  if (!isUsingInMemoryDb() && ctx) {
+  if (!isUsingInMemoryDb() && (ctx || env.DB_ENFORCE_RLS)) {
     return withTransaction((client) => client.query<T>(text, params), ctx);
   }
   const p = await getPool();
@@ -127,6 +127,7 @@ export async function runMigrations(): Promise<string[]> {
         '003_seed_data.sql',
         '004_phase2_indexes_and_constraints.sql',
         '005_home_fare_location_vehicles.sql',
+        '007_p0_security_and_rls_hardening.sql',
       ]
     : [
         '001_initial_schema.sql',
@@ -135,11 +136,26 @@ export async function runMigrations(): Promise<string[]> {
         '004_phase2_indexes_and_constraints.sql',
         '005_home_fare_location_vehicles.sql',
         '006_rls_driver_vehicles.sql',
+        '007_p0_security_and_rls_hardening.sql',
+        '008_p0_rls_hardening.sql',
       ];
+
+  // Query existing schema_migrations if the table has already been created by 001_initial_schema.sql
+  let alreadyApplied = new Set<string>();
+  try {
+    const appliedRes = await p.query<{ version: string }>('SELECT version FROM schema_migrations');
+    alreadyApplied = new Set(appliedRes.rows.map((r) => r.version));
+  } catch {
+    // Fresh database: 001_initial_schema.sql will create schema_migrations
+    alreadyApplied = new Set<string>();
+  }
 
   const applied: string[] = [];
 
   for (const file of migrationFiles) {
+    if (alreadyApplied.has(file)) {
+      continue;
+    }
     const fullPath = path.join(migrationsDir, file);
     let sql = fs.readFileSync(fullPath, 'utf8');
     if (inMem) {
