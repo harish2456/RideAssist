@@ -4,6 +4,7 @@ import path from 'path';
 import { Pool, PoolClient, QueryResult, QueryResultRow } from 'pg';
 import { env } from './env';
 import { DbRlsContext, getDbContext } from './requestContext';
+import { hashPassword, hashPhoneNumber, normalizeIndianPhone } from '../utils/crypto';
 import { logger } from '../utils/logger';
 
 export interface QueryExecutor {
@@ -192,6 +193,24 @@ export async function ensureDatabaseReady(): Promise<void> {
   if (ready) return;
   if (isUsingInMemoryDb()) {
     await runMigrations();
+    if (env.INITIAL_ADMIN_EMAIL && env.INITIAL_ADMIN_PHONE && env.INITIAL_ADMIN_PASSWORD) {
+      const normalizedPhone = normalizeIndianPhone(env.INITIAL_ADMIN_PHONE);
+      const phoneHash = hashPhoneNumber(normalizedPhone);
+      const email = env.INITIAL_ADMIN_EMAIL.trim().toLowerCase();
+      const existing = await query<{ id: string }>(
+        `SELECT id FROM users WHERE (LOWER(email) = $1 OR phone_number = $2) AND deleted_at IS NULL LIMIT 1`,
+        [email, normalizedPhone]
+      );
+      if (existing.rows.length === 0) {
+        const passwordHash = await hashPassword(env.INITIAL_ADMIN_PASSWORD);
+        await query(
+          `INSERT INTO users (phone_number, phone_hash, email, password_hash, role, is_phone_verified, is_active)
+           VALUES ($1, $2, $3, $4, 'super_admin', TRUE, TRUE)`,
+          [normalizedPhone, phoneHash, email, passwordHash]
+        );
+        logger.info('Bootstrapped initial super_admin account for in-memory dev server', { email });
+      }
+    }
   } else {
     const p = await getPool();
     await p.query('SELECT 1');
