@@ -389,7 +389,12 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
     expect(delRes.status).toBe(200);
     expect(delRes.body.data.deleted).toBe(true);
 
-    // Existing token is immediately rejected
+    // Existing token is immediately rejected and PIN hash is scrubbed
+    const pinRow = await query<{ pin_hash: string | null }>('SELECT pin_hash FROM users WHERE id = $1', [
+      auth1.body.data.user.id,
+    ]);
+    expect(pinRow.rows[0]?.pin_hash).toBeNull();
+
     const afterDel = await request(app)
       .get('/api/v1/auth/me')
       .set('Authorization', `Bearer ${token1}`);

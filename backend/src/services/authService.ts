@@ -923,6 +923,9 @@ export async function deleteDriverAccount(userId: string) {
        SET phone_number = $1,
            email = NULL,
            fcm_token = NULL,
+           pin_hash = NULL,
+           pin_failed_attempts = 0,
+           pin_locked_until = NULL,
            is_active = FALSE,
            deleted_at = NOW(),
            updated_at = NOW()
