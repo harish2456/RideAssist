@@ -5,6 +5,7 @@ import { RootStackParamList } from '../../navigation/types';
 import { Badge, Card, PrimaryButton, ScreenContainer, ScreenHeader } from '../../components/UIKit';
 import { AppIcon } from '../../components/AppIcon';
 import { useTheme } from '../../context/ThemeContext';
+import { useAppStore } from '../../store/useAppStore';
 import { rideAssistApi } from '../../services/api';
 import { radius, spacing, typography } from '../../theme/theme';
 
@@ -12,7 +13,10 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Register'>;
 
 export const RegisterScreen: React.FC<Props> = ({ navigation }) => {
   const { palette } = useTheme();
+  const setSessionAfterAuth = useAppStore((s) => s.setSessionAfterAuth);
   const [phone, setPhone] = useState('');
+  const [pin, setPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
   const [accepted, setAccepted] = useState(true);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -23,6 +27,14 @@ export const RegisterScreen: React.FC<Props> = ({ navigation }) => {
       setError('Enter a valid 10-digit Indian mobile number starting with 6–9.');
       return;
     }
+    if (!/^\d{4}$/.test(pin.trim())) {
+      setError('Create a 4-digit numeric PIN.');
+      return;
+    }
+    if (pin.trim() !== confirmPin.trim()) {
+      setError('PIN and Confirm PIN do not match.');
+      return;
+    }
     if (!accepted) {
       setError('Please accept the Terms & Privacy Policy to continue.');
       return;
@@ -30,14 +42,19 @@ export const RegisterScreen: React.FC<Props> = ({ navigation }) => {
     setLoading(true);
     setError(null);
     try {
-      const res = await rideAssistApi.requestOtp(cleaned, 'register');
-      navigation.navigate('OtpVerification', {
-        phoneNumber: res.phoneNumber,
-        purpose: 'register',
-        devOtp: res.devOtp,
+      const result = await rideAssistApi.registerWithPin(cleaned, pin.trim(), 'Android Device');
+      await setSessionAfterAuth({
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+        user: result.user,
+        subscription: result.subscription,
+      });
+      navigation.reset({
+        index: 0,
+        routes: [{ name: result.user.profileCompleted ? 'MainTabs' : 'DriverProfileSetup' }],
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Unable to send registration OTP.');
+      setError(err instanceof Error ? err.message : 'Unable to register account.');
     } finally {
       setLoading(false);
     }
@@ -47,7 +64,7 @@ export const RegisterScreen: React.FC<Props> = ({ navigation }) => {
     <ScreenContainer>
       <ScreenHeader
         title="Driver Registration"
-        subtitle="Verify your mobile number to activate your 24-hour free trial"
+        subtitle="Create your 4-digit PIN to activate your 24-hour free trial"
         onBack={() => navigation.goBack()}
       />
 
@@ -85,6 +102,42 @@ export const RegisterScreen: React.FC<Props> = ({ navigation }) => {
             maxLength={10}
           />
         </View>
+
+        <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>Create 4-Digit PIN</Text>
+        <TextInput
+          value={pin}
+          onChangeText={(t) => {
+            setPin(t.replace(/\D/g, '').slice(0, 4));
+            setError(null);
+          }}
+          keyboardType="number-pad"
+          secureTextEntry
+          placeholder="••••"
+          placeholderTextColor={palette.textMuted}
+          style={[
+            styles.pinInput,
+            { backgroundColor: palette.background, borderColor: error ? palette.danger : palette.border, color: palette.textPrimary },
+          ]}
+          maxLength={4}
+        />
+
+        <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>Confirm 4-Digit PIN</Text>
+        <TextInput
+          value={confirmPin}
+          onChangeText={(t) => {
+            setConfirmPin(t.replace(/\D/g, '').slice(0, 4));
+            setError(null);
+          }}
+          keyboardType="number-pad"
+          secureTextEntry
+          placeholder="••••"
+          placeholderTextColor={palette.textMuted}
+          style={[
+            styles.pinInput,
+            { backgroundColor: palette.background, borderColor: error ? palette.danger : palette.border, color: palette.textPrimary },
+          ]}
+          maxLength={4}
+        />
 
         <TouchableOpacity
           style={styles.checkRow}
@@ -124,7 +177,7 @@ export const RegisterScreen: React.FC<Props> = ({ navigation }) => {
         {error ? <Text style={[typography.caption, { color: palette.danger }]}>{error}</Text> : null}
 
         <PrimaryButton
-          label="Send OTP & Start Trial"
+          label="Create Account & Start Trial"
           variant="success"
           loading={loading}
           onPress={handleRegister}
@@ -144,6 +197,16 @@ const styles = StyleSheet.create({
   phoneRow: { flexDirection: 'row', alignItems: 'center', borderRadius: radius.md, borderWidth: 1.5 },
   prefix: { paddingHorizontal: spacing.md, paddingVertical: 14, borderRightWidth: 1 },
   input: { flex: 1, fontSize: 16, fontWeight: '600', paddingHorizontal: spacing.md, paddingVertical: 12 },
+  pinInput: {
+    borderRadius: radius.md,
+    borderWidth: 1.5,
+    fontSize: 22,
+    fontWeight: '800',
+    letterSpacing: 12,
+    textAlign: 'center',
+    paddingHorizontal: spacing.md,
+    paddingVertical: 12,
+  },
   checkRow: { flexDirection: 'row', alignItems: 'flex-start', gap: spacing.sm },
   checkbox: { width: 22, height: 22, borderRadius: 6, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
 });

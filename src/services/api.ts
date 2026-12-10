@@ -193,21 +193,7 @@ async function request<T>(
 }
 
 export const rideAssistApi = {
-  requestOtp(phoneNumber: string, purpose: 'login' | 'register') {
-    return request<{
-      phoneNumber: string;
-      purpose: 'login' | 'register';
-      isExistingDriver: boolean;
-      expiresInSeconds: number;
-      devOtp?: string;
-    }>('/auth/request-otp', {
-      method: 'POST',
-      body: { phoneNumber, purpose },
-      auth: false,
-    });
-  },
-
-  verifyOtp(phoneNumber: string, otp: string, purpose: 'login' | 'register', deviceLabel?: string) {
+  registerWithPin(phoneNumber: string, pin: string, deviceLabel?: string) {
     return request<{
       accessToken: string;
       refreshToken: string;
@@ -215,10 +201,32 @@ export const rideAssistApi = {
       trialGranted: boolean;
       user: AuthUser;
       subscription: UserSubscription;
-    }>('/auth/verify-otp', {
+    }>('/auth/register', {
       method: 'POST',
-      body: { phoneNumber, otp, purpose, deviceLabel },
+      body: { phoneNumber, pin, deviceLabel },
       auth: false,
+    });
+  },
+
+  loginWithPin(phoneNumber: string, pin: string, deviceLabel?: string) {
+    return request<{
+      accessToken: string;
+      refreshToken: string;
+      sessionId: string;
+      trialGranted: boolean;
+      user: AuthUser;
+      subscription: UserSubscription;
+    }>('/auth/login', {
+      method: 'POST',
+      body: { phoneNumber, pin, deviceLabel },
+      auth: false,
+    });
+  },
+
+  changePin(currentPin: string, newPin: string) {
+    return request<{ pinUpdated: boolean }>('/auth/change-pin', {
+      method: 'POST',
+      body: { currentPin, newPin },
     });
   },
 

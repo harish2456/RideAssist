@@ -144,42 +144,29 @@ describe('P0 Remediation — Asymmetric Entitlements, Route/Fare Hardening, OTP/
     ).toEqual({ status: 'mismatch', passes: false });
   });
 
-  it('P0-5A: Invalidates stale OTPs on new request and guarantees single-use under concurrent verify-otp calls', async () => {
+  it('P0-5A: Enforces 4-digit PIN format, blocks duplicate registration, and verifies PIN login', async () => {
     const phone = '9876588001';
-    const first = await request(app).post('/api/v1/auth/request-otp').send({ phoneNumber: phone, purpose: 'register' });
-    expect(first.status).toBe(200);
-    const staleOtp = first.body.data.devOtp;
+    const badPin = await request(app).post('/api/v1/auth/register').send({ phoneNumber: phone, pin: '12' });
+    expect(badPin.status).toBe(400);
 
-    // Requesting a fresh OTP must immediately invalidate staleOtp
-    const second = await request(app).post('/api/v1/auth/request-otp').send({ phoneNumber: phone, purpose: 'register' });
-    expect(second.status).toBe(200);
-    const freshOtp = second.body.data.devOtp;
+    const reg = await request(app).post('/api/v1/auth/register').send({ phoneNumber: phone, pin: '4321' });
+    expect(reg.status).toBe(200);
+    expect(reg.body.data.accessToken).toBeTruthy();
 
-    // Concurrent verification of the exact same fresh OTP: strictly ONE may succeed
-    const results = await Promise.all([
-      request(app).post('/api/v1/auth/verify-otp').send({ phoneNumber: phone, otp: freshOtp, purpose: 'register' }),
-      request(app).post('/api/v1/auth/verify-otp').send({ phoneNumber: phone, otp: freshOtp, purpose: 'register' }),
-      request(app).post('/api/v1/auth/verify-otp').send({ phoneNumber: phone, otp: freshOtp, purpose: 'register' }),
-    ]);
+    // Duplicate registration must be rejected
+    const dup = await request(app).post('/api/v1/auth/register').send({ phoneNumber: phone, pin: '9999' });
+    expect(dup.status).toBe(409);
 
-    const okCount = results.filter((r) => r.status === 200).length;
-    const failCount = results.filter((r) => r.status === 400).length;
-    expect(okCount).toBe(1);
-    expect(failCount).toBe(2);
-
-    // Stale OTP #1 MUST remain rejected even after OTP #2 was consumed
-    const staleAttempt = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: phone, otp: staleOtp, purpose: 'register' });
-    expect(staleAttempt.status).toBe(400);
+    // Correct PIN login succeeds
+    const okLogin = await request(app).post('/api/v1/auth/login').send({ phoneNumber: phone, pin: '4321' });
+    expect(okLogin.status).toBe(200);
   });
 
   it('P0-2 & P0-5B/C: Enforces asymmetric ECDSA lease verification, concurrent webhook idempotency & cumulative multi-partial refund revocation', async () => {
     const phone = '9876588002';
-    const otp = await request(app).post('/api/v1/auth/request-otp').send({ phoneNumber: phone, purpose: 'register' });
     const auth = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: phone, otp: otp.body.data.devOtp, purpose: 'register' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: phone, pin: '1234' });
     expect(auth.status).toBe(200);
     const driverToken = auth.body.data.accessToken;
     const driverId = auth.body.data.user.id;
@@ -340,10 +327,9 @@ describe('P0 Remediation — Asymmetric Entitlements, Route/Fare Hardening, OTP/
 
     // Create a driver, complete profile, expire trial, then verify paywall blocks all premium mutations
     const phone = '9876588009';
-    const dOtp = await request(app).post('/api/v1/auth/request-otp').send({ phoneNumber: phone, purpose: 'register' });
     const dAuth = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: phone, otp: dOtp.body.data.devOtp, purpose: 'register' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: phone, pin: '1234' });
     const dToken = dAuth.body.data.accessToken;
     const dUserId = dAuth.body.data.user.id;
 
@@ -400,10 +386,9 @@ describe('P0 Remediation — Asymmetric Entitlements, Route/Fare Hardening, OTP/
 
   it('P0-5C: Blocks concurrent/over-balance admin refunds accurately using payment_refunds ledger', async () => {
     const phone = '9876588010';
-    const otp = await request(app).post('/api/v1/auth/request-otp').send({ phoneNumber: phone, purpose: 'register' });
     const auth = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: phone, otp: otp.body.data.devOtp, purpose: 'register' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: phone, pin: '1234' });
     const dToken = auth.body.data.accessToken;
 
     const ord = await request(app)

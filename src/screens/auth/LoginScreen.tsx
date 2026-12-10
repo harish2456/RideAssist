@@ -4,6 +4,7 @@ import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../navigation/types';
 import { Card, InfoBanner, PrimaryButton, RideAssistLogo, ScreenContainer } from '../../components/UIKit';
 import { useTheme } from '../../context/ThemeContext';
+import { useAppStore } from '../../store/useAppStore';
 import { rideAssistApi } from '../../services/api';
 import { radius, spacing, typography } from '../../theme/theme';
 
@@ -11,27 +12,38 @@ type Props = NativeStackScreenProps<RootStackParamList, 'Login'>;
 
 export const LoginScreen: React.FC<Props> = ({ navigation }) => {
   const { palette } = useTheme();
+  const setSessionAfterAuth = useAppStore((s) => s.setSessionAfterAuth);
   const [phone, setPhone] = useState('');
+  const [pin, setPin] = useState('');
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const handleSendOtp = async () => {
+  const handleLogin = async () => {
     const cleaned = phone.replace(/\D/g, '');
     if (!/^[6-9]\d{9}$/.test(cleaned)) {
       setError('Enter a valid 10-digit Indian mobile number starting with 6–9.');
       return;
     }
+    if (!/^\d{4}$/.test(pin.trim())) {
+      setError('Enter your 4-digit security PIN.');
+      return;
+    }
     setLoading(true);
     setError(null);
     try {
-      const res = await rideAssistApi.requestOtp(cleaned, 'login');
-      navigation.navigate('OtpVerification', {
-        phoneNumber: res.phoneNumber,
-        purpose: 'login',
-        devOtp: res.devOtp,
+      const result = await rideAssistApi.loginWithPin(cleaned, pin.trim(), 'Android Device');
+      await setSessionAfterAuth({
+        accessToken: result.accessToken,
+        refreshToken: result.refreshToken,
+        user: result.user,
+        subscription: result.subscription,
+      });
+      navigation.reset({
+        index: 0,
+        routes: [{ name: result.user.profileCompleted ? 'MainTabs' : 'DriverProfileSetup' }],
       });
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Could not send OTP.');
+      setError(err instanceof Error ? err.message : 'Sign in failed. Check your mobile number and 4-digit PIN.');
     } finally {
       setLoading(false);
     }
@@ -46,7 +58,7 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
             Driver Sign In
           </Text>
           <Text style={[typography.body, { color: palette.textSecondary, marginTop: 4 }]}>
-            Authenticate securely using your mobile number and 6-digit OTP.
+            Sign in using your registered mobile number and 4-digit PIN.
           </Text>
         </View>
 
@@ -79,9 +91,32 @@ export const LoginScreen: React.FC<Props> = ({ navigation }) => {
             />
           </View>
 
+          <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>4-Digit PIN</Text>
+          <TextInput
+            value={pin}
+            onChangeText={(t) => {
+              setPin(t.replace(/\D/g, '').slice(0, 4));
+              setError(null);
+            }}
+            keyboardType="number-pad"
+            secureTextEntry
+            placeholder="••••"
+            placeholderTextColor={palette.textMuted}
+            style={[
+              styles.pinInput,
+              {
+                backgroundColor: palette.background,
+                borderColor: error ? palette.danger : palette.border,
+                color: palette.textPrimary,
+              },
+            ]}
+            maxLength={4}
+            accessibilityLabel="4-Digit PIN"
+          />
+
           {error ? <Text style={[typography.caption, { color: palette.danger }]}>{error}</Text> : null}
 
-          <PrimaryButton label="Send Verification OTP" loading={loading} onPress={handleSendOtp} />
+          <PrimaryButton label="Sign In with PIN" loading={loading} onPress={handleLogin} />
         </Card>
 
         <InfoBanner
@@ -110,5 +145,15 @@ const styles = StyleSheet.create({
   },
   prefix: { paddingHorizontal: spacing.md, paddingVertical: 14, borderRightWidth: 1 },
   input: { flex: 1, fontSize: 16, fontWeight: '600', paddingHorizontal: spacing.md, paddingVertical: 12 },
+  pinInput: {
+    borderRadius: radius.md,
+    borderWidth: 1.5,
+    fontSize: 22,
+    fontWeight: '800',
+    letterSpacing: 12,
+    textAlign: 'center',
+    paddingHorizontal: spacing.md,
+    paddingVertical: 12,
+  },
   footerRow: { flexDirection: 'row', justifyContent: 'center', paddingVertical: spacing.lg },
 });

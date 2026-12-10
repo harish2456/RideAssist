@@ -34,6 +34,7 @@ const MIGRATION_FILES = [
   '014_phase3_rls_smart_opportunities.sql',
   '015_phase4_platform_workflow_and_alerts.sql',
   '016_phase4_rls_and_retention.sql',
+  '017_pin_auth.sql',
 ] as const;
 
 const ALL_RLS_TABLES = [

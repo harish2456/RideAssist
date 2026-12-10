@@ -18,15 +18,9 @@ describe('Phase 4: Platform Integration Registry, Driver Workflow & Diagnostics'
   let adminToken = '';
 
   async function loginDriver(phoneNumber: string, fullName: string): Promise<string> {
-    const reqOtp = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber, purpose: 'register' });
-    expect(reqOtp.status).toBe(200);
-    const otp = reqOtp.body.data.devOtp as string;
-
     const verify = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber, otp, purpose: 'register', deviceLabel: 'Phase4 Test' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber, pin: '1234', deviceLabel: 'Phase4 Test' });
     expect(verify.status).toBe(200);
     const token = verify.body.data.accessToken as string;
 

@@ -83,13 +83,10 @@ describe('Phase 2 — Subscriptions, Razorpay Payments, Rides, Analytics & Admin
 
     await resetTestDatabase();
 
-    // Register a driver via Phase 1 OTP flow
-    const otpReq = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: '9876511111', purpose: 'register' });
+    // Register a driver via 4-digit PIN flow
     const verifyRes = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: '9876511111', otp: otpReq.body.data.devOtp, purpose: 'register' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: '9876511111', pin: '1234' });
     driverToken = verifyRes.body.data.accessToken;
     driverId = verifyRes.body.data.user.id;
 

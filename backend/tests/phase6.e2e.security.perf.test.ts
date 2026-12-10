@@ -102,19 +102,12 @@ describe('Phase 6 — Complete End-to-End Journeys (A–F), OWASP Security & Per
     setRazorpayGatewayForTesting(null);
   });
 
-  it('Journey A — New Driver: Registration → OTP → Profile Setup → 24h Free Trial → Dashboard', async () => {
-    const otpReq = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: '9876566001', purpose: 'register' });
-    expect(otpReq.status).toBe(200);
-    expect(otpReq.body.data.devOtp).toMatch(/^\d{6}$/);
-
+  it('Journey A — New Driver: Registration → 4-Digit PIN → Profile Setup → 24h Free Trial → Dashboard', async () => {
     const verifyRes = await request(app)
-      .post('/api/v1/auth/verify-otp')
+      .post('/api/v1/auth/register')
       .send({
         phoneNumber: '9876566001',
-        otp: otpReq.body.data.devOtp,
-        purpose: 'register',
+        pin: '1234',
         deviceLabel: 'Pixel-7-E2E',
       });
     expect(verifyRes.status).toBe(200);
@@ -418,12 +411,9 @@ describe('Phase 6 — Complete End-to-End Journeys (A–F), OWASP Security & Per
 
   it('Journey F — OWASP Security: RBAC, Cross-Driver IDOR, SQLi, Helmet Headers, CORS & Refresh Replay', async () => {
     // Register Driver B for cross-driver IDOR isolation tests
-    const otpB = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: '9876566002', purpose: 'register' });
     const verifyB = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: '9876566002', otp: otpB.body.data.devOtp, purpose: 'register' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: '9876566002', pin: '5678' });
     driverBToken = verifyB.body.data.accessToken;
 
     // 1. Driver -> Admin denied (403)

@@ -1,22 +1,17 @@
 import crypto from 'crypto';
 import { isUsingInMemoryDb, query, QueryExecutor, withTransaction } from '../config/database';
 import { env } from '../config/env';
-import { getSupabaseAdminClient } from '../config/supabase';
 import {
-  generateSixDigitOtp,
-  hashOtp,
   hashPassword,
   hashPhoneNumber,
   hashRefreshToken,
   normalizeIndianPhone,
-  timingSafeEqualHex,
   verifyPassword,
 } from '../utils/crypto';
 import { AppError } from '../utils/errors';
 import { signAccessToken, signRefreshToken, UserRole, verifyRefreshToken } from '../utils/jwt';
 import { logger } from '../utils/logger';
 import { DriverProfileInput } from '../models/authSchemas';
-import { dispatchOtpCode } from './smsProvider';
 import { getAuthoritativeSubscription } from './subscriptionService';
 
 // Precomputed dummy scrypt hash used for constant-time admin login verification when email does not exist
@@ -221,381 +216,266 @@ async function getSubscriptionSummary(client: QueryExecutor, userId: string) {
   };
 }
 
-export async function requestOtp(rawPhone: string, purpose: 'login' | 'register') {
-  const phoneNumber = normalizeIndianPhone(rawPhone);
+const PIN_MAX_ATTEMPTS = 5;
+const PIN_LOCKOUT_SECONDS = 900;
 
-  // Never allow admin/super_admin accounts to authenticate via the driver OTP flow
-  const existingUser = await query<{ id: string; role: UserRole; is_active: boolean }>(
-    `SELECT id, role, is_active FROM users WHERE phone_number = $1 AND deleted_at IS NULL LIMIT 1`,
-    [phoneNumber],
-    { role: 'system_auth' }
+async function buildDriverAuthResponse(
+  client: QueryExecutor,
+  user: { id: string; phone_number: string; email: string | null; role: UserRole },
+  meta: SessionMeta,
+  trialGranted: boolean
+) {
+  const tokens = await createSessionTokens(
+    client,
+    { id: user.id, phoneNumber: user.phone_number, role: user.role },
+    meta
   );
 
-  if (existingUser.rows[0]) {
-    if (existingUser.rows[0].role !== 'driver') {
-      throw new AppError(
-        'Administrator accounts must sign in using email and password.',
-        403,
-        'ADMIN_OTP_FORBIDDEN'
-      );
-    }
-    if (!existingUser.rows[0].is_active) {
-      throw new AppError('This account has been suspended. Contact support.', 403, 'ACCOUNT_SUSPENDED');
-    }
-  }
-
-  // Enforce lockout and per-phone resend cooldown
-  const latestOtp = await query<{
-    created_at: Date;
-    locked_until: Date | null;
-    consumed_at: Date | null;
+  const profileRes = await client.query<{
+    full_name: string;
+    city: string;
+    vehicle_type: string;
+    vehicle_number: string | null;
+    preferred_language: string;
+    profile_completed: boolean;
   }>(
-    `SELECT created_at, locked_until, consumed_at
-     FROM otp_verifications
-     WHERE phone_number = $1
-     ORDER BY created_at DESC
-     LIMIT 1`,
-    [phoneNumber],
-    { role: 'system_auth' }
+    `SELECT full_name, city, vehicle_type, vehicle_number, preferred_language, profile_completed
+     FROM driver_profiles WHERE user_id = $1 LIMIT 1`,
+    [user.id]
   );
-
-  const prev = latestOtp.rows[0];
-  if (prev?.locked_until && new Date(prev.locked_until).getTime() > Date.now()) {
-    const retryAfterSec = Math.ceil((new Date(prev.locked_until).getTime() - Date.now()) / 1000);
-    throw new AppError(
-      'Too many failed OTP attempts. Please try again later.',
-      429,
-      'OTP_ACCOUNT_LOCKED',
-      { retryAfterSeconds: retryAfterSec }
-    );
-  }
-
-  if (prev && !prev.consumed_at && env.OTP_RESEND_COOLDOWN_SECONDS > 0) {
-    const elapsedSec = (Date.now() - new Date(prev.created_at).getTime()) / 1000;
-    if (elapsedSec < env.OTP_RESEND_COOLDOWN_SECONDS) {
-      const waitSec = Math.ceil(env.OTP_RESEND_COOLDOWN_SECONDS - elapsedSec);
-      throw new AppError(
-        `Please wait ${waitSec} seconds before requesting another OTP.`,
-        429,
-        'OTP_RESEND_COOLDOWN',
-        { retryAfterSeconds: waitSec }
-      );
-    }
-  }
-
-  const otpCode = generateSixDigitOtp();
-  const otpHash = hashOtp(phoneNumber, purpose, otpCode);
-  const expiresAt = new Date(Date.now() + env.OTP_TTL_SECONDS * 1000);
-
-  await withTransaction(async (client) => {
-    // Invalidate all previous unconsumed OTPs for this phone & purpose so stale codes can never be reused
-    await client.query(
-      `UPDATE otp_verifications
-       SET consumed_at = NOW()
-       WHERE phone_number = $1 AND purpose = $2 AND consumed_at IS NULL`,
-      [phoneNumber, purpose]
-    );
-
-    await client.query(
-      `INSERT INTO otp_verifications (phone_number, purpose, otp_hash, attempts, max_attempts, expires_at)
-       VALUES ($1, $2, $3, 0, $4, $5)`,
-      [phoneNumber, purpose, otpHash, env.OTP_MAX_ATTEMPTS, expiresAt]
-    );
-  }, { role: 'system_auth' });
-
-  const dispatch = await dispatchOtpCode(phoneNumber, otpCode);
 
   return {
-    phoneNumber,
-    purpose,
-    isExistingDriver: Boolean(existingUser.rows[0]),
-    expiresInSeconds: env.OTP_TTL_SECONDS,
-    provider: dispatch.provider,
-    ...(dispatch.devOtp ? { devOtp: dispatch.devOtp } : {}),
+    accessToken: tokens.accessToken,
+    refreshToken: tokens.refreshToken,
+    sessionId: tokens.sessionId,
+    trialGranted,
+    user: {
+      id: user.id,
+      phoneNumber: user.phone_number,
+      email: user.email,
+      role: user.role,
+      isPhoneVerified: true,
+      profileCompleted: Boolean(profileRes.rows[0]?.profile_completed),
+      profile: profileRes.rows[0]
+        ? {
+          fullName: profileRes.rows[0].full_name,
+          city: profileRes.rows[0].city,
+          vehicleType: profileRes.rows[0].vehicle_type,
+          vehicleNumber: profileRes.rows[0].vehicle_number,
+          preferredLanguage: profileRes.rows[0].preferred_language,
+        }
+        : null,
+    },
   };
 }
 
-export async function verifyOtp(
+export async function registerWithPin(
   rawPhone: string,
-  otpCode: string,
-  purpose: 'login' | 'register',
+  pin: string,
   meta: SessionMeta
 ) {
+  if (!/^\d{4}$/.test(pin)) {
+    throw new AppError('PIN must be a 4-digit number.', 400, 'INVALID_PIN_FORMAT');
+  }
   const phoneNumber = normalizeIndianPhone(rawPhone);
   const phoneHash = hashPhoneNumber(phoneNumber);
+  const pinHash = await hashPassword(pin);
 
-  // Serialize concurrent OTP verification attempts per phone number and enforce atomic single-use consumption
-  await withKeyLock(`otp:${phoneNumber}`, async () => {
-    // Always enforce phone-wide lockout across all purposes (including OTP_MODE=supabase)
-    const lockRes = await query<{ locked_until: Date | null }>(
-      `SELECT locked_until
-       FROM otp_verifications
-       WHERE phone_number = $1 AND locked_until IS NOT NULL AND locked_until > NOW()
-       ORDER BY locked_until DESC
-       LIMIT 1`,
-      [phoneNumber],
-      { role: 'system_auth' }
-    );
-    if (lockRes.rows[0]?.locked_until && new Date(lockRes.rows[0].locked_until).getTime() > Date.now()) {
-      throw new AppError('Account temporarily locked due to failed OTP attempts.', 429, 'OTP_ACCOUNT_LOCKED');
-    }
-
-    // Supabase Phone Auth single source of truth when OTP_MODE=supabase
-    if (env.OTP_MODE === 'supabase') {
-      const supabase = getSupabaseAdminClient();
-      if (!supabase) {
-        throw new AppError('Supabase Auth is not configured.', 500, 'OTP_PROVIDER_UNCONFIGURED');
-      }
-      const { error } = await supabase.auth.verifyOtp({
-        phone: phoneNumber,
-        token: otpCode,
-        type: 'sms',
-      });
-      if (error) {
-        // Track failed verification attempts locally so lockout is enforced even in supabase OTP mode
-        const latestRow = await query<{ id: string; attempts: number; max_attempts: number }>(
-          `SELECT id, attempts, max_attempts
-           FROM otp_verifications
-           WHERE phone_number = $1 AND purpose = $2 AND consumed_at IS NULL
-           ORDER BY created_at DESC
-           LIMIT 1`,
-          [phoneNumber, purpose],
-          { role: 'system_auth' }
-        );
-        if (latestRow.rows[0]) {
-          const nextAttempts = Number(latestRow.rows[0].attempts) + 1;
-          const reachedLimit = nextAttempts >= Number(latestRow.rows[0].max_attempts);
-          const lockedUntil = reachedLimit ? new Date(Date.now() + env.OTP_LOCKOUT_SECONDS * 1000) : null;
-          await query(
-            `UPDATE otp_verifications
-             SET attempts = $1,
-                 locked_until = COALESCE($2, locked_until),
-                 consumed_at = CASE WHEN $3 THEN NOW() ELSE consumed_at END
-             WHERE id = $4`,
-            [nextAttempts, lockedUntil, reachedLimit, latestRow.rows[0].id],
-            { role: 'system_auth' }
+  const authResult = await withKeyLock(`pin:${phoneNumber}`, () =>
+    withTransaction(async (client) => {
+      const existingRes = await client.query<{ id: string; role: UserRole }>(
+        `SELECT id, role FROM users WHERE phone_number = $1 AND deleted_at IS NULL LIMIT 1`,
+        [phoneNumber]
+      );
+      if (existingRes.rows[0]) {
+        if (existingRes.rows[0].role !== 'driver') {
+          throw new AppError(
+            'Administrator accounts must sign in using email and password.',
+            403,
+            'ADMIN_PIN_FORBIDDEN'
           );
-          if (reachedLimit) {
-            throw new AppError(
-              'Maximum OTP verification attempts exceeded. Please try again later.',
-              429,
-              'OTP_ACCOUNT_LOCKED'
-            );
-          }
         }
-        throw new AppError('Invalid or expired OTP code.', 400, 'INVALID_OTP');
-      }
-      await query(
-        `UPDATE otp_verifications SET consumed_at = NOW()
-         WHERE phone_number = $1 AND purpose = $2 AND consumed_at IS NULL`,
-        [phoneNumber, purpose],
-        { role: 'system_auth' }
-      );
-      return;
-    }
-
-    // Atomic OTP check & mutation inside committed transaction (returns outcome before throwing so lockouts commit)
-    const forUpdateClause = isUsingInMemoryDb() ? '' : ' FOR UPDATE';
-    const outcome = await withTransaction(async (client) => {
-      const otpRes = await client.query<{
-        id: string;
-        otp_hash: string;
-        attempts: number;
-        max_attempts: number;
-        expires_at: Date;
-        consumed_at: Date | null;
-        locked_until: Date | null;
-      }>(
-        `SELECT id, otp_hash, attempts, max_attempts, expires_at, consumed_at, locked_until
-         FROM otp_verifications
-         WHERE phone_number = $1 AND purpose = $2 AND consumed_at IS NULL
-         ORDER BY created_at DESC
-         LIMIT 1${forUpdateClause}`,
-        [phoneNumber, purpose]
-      );
-
-      const otpRow = otpRes.rows[0];
-      if (!otpRow) {
-        return { ok: false as const, error: new AppError('No active OTP found for this phone and action. Request a new code.', 400, 'OTP_NOT_FOUND') };
-      }
-      if (otpRow.locked_until && new Date(otpRow.locked_until).getTime() > Date.now()) {
-        return { ok: false as const, error: new AppError('Account temporarily locked due to failed OTP attempts.', 429, 'OTP_ACCOUNT_LOCKED') };
-      }
-      if (new Date(otpRow.expires_at).getTime() <= Date.now()) {
-        await client.query(
-          'UPDATE otp_verifications SET consumed_at = NOW() WHERE id = $1 AND consumed_at IS NULL',
-          [otpRow.id]
-        );
-        return { ok: false as const, error: new AppError('OTP has expired. Please request a new verification code.', 400, 'OTP_EXPIRED') };
-      }
-
-      const expectedHash = hashOtp(phoneNumber, purpose, otpCode);
-      const matched = timingSafeEqualHex(expectedHash, otpRow.otp_hash);
-
-      if (!matched) {
-        const nextAttempts = Number(otpRow.attempts) + 1;
-        const reachedLimit = nextAttempts >= Number(otpRow.max_attempts);
-        const lockedUntil = reachedLimit ? new Date(Date.now() + env.OTP_LOCKOUT_SECONDS * 1000) : null;
-
-        await client.query(
-          `UPDATE otp_verifications
-           SET attempts = $1,
-               locked_until = COALESCE($2, locked_until),
-               consumed_at = CASE WHEN $3 THEN NOW() ELSE consumed_at END
-           WHERE id = $4 AND consumed_at IS NULL`,
-          [nextAttempts, lockedUntil, reachedLimit, otpRow.id]
-        );
-
-        if (reachedLimit) {
-          return {
-            ok: false as const,
-            error: new AppError(
-              'Maximum OTP verification attempts exceeded. Please try again later.',
-              429,
-              'OTP_ACCOUNT_LOCKED'
-            ),
-          };
-        }
-
-        return {
-          ok: false as const,
-          error: new AppError('Incorrect OTP code. Please try again.', 400, 'INVALID_OTP', {
-            attemptsRemaining: Number(otpRow.max_attempts) - nextAttempts,
-          }),
-        };
-      }
-
-      // Atomic conditional consume guarantees the OTP can NEVER be consumed twice
-      const consumed = await client.query<{ id: string }>(
-        `UPDATE otp_verifications
-         SET consumed_at = NOW()
-         WHERE id = $1 AND consumed_at IS NULL
-         RETURNING id`,
-        [otpRow.id]
-      );
-      if (consumed.rows.length === 0) {
-        return {
-          ok: false as const,
-          error: new AppError('OTP has already been used. Request a new verification code.', 400, 'OTP_ALREADY_USED'),
-        };
-      }
-
-      return { ok: true as const };
-    }, { role: 'system_auth' });
-
-    if (!outcome.ok) {
-      throw outcome.error;
-    }
-  });
-
-  const authResult = await withTransaction(async (client) => {
-    const existingRes = await client.query<{
-      id: string;
-      phone_number: string;
-      email: string | null;
-      role: UserRole;
-      is_active: boolean;
-    }>(
-      `SELECT id, phone_number, email, role, is_active
-       FROM users
-       WHERE phone_number = $1 AND deleted_at IS NULL
-       LIMIT 1`,
-      [phoneNumber]
-    );
-
-    let user = existingRes.rows[0];
-    let isNewUser = false;
-
-    if (user) {
-      if (user.role !== 'driver') {
         throw new AppError(
-          'Administrator accounts cannot authenticate via driver OTP.',
-          403,
-          'ADMIN_OTP_FORBIDDEN'
+          'An account with this mobile number already exists. Please sign in with your 4-digit PIN.',
+          409,
+          'ACCOUNT_ALREADY_EXISTS'
         );
       }
-      if (!user.is_active) {
-        throw new AppError('This account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
-      }
-      await client.query(
-        `UPDATE users SET is_phone_verified = TRUE, last_login_at = NOW(), updated_at = NOW() WHERE id = $1`,
-        [user.id]
-      );
-    } else {
-      isNewUser = true;
+
       const inserted = await client.query<{
         id: string;
         phone_number: string;
         email: string | null;
         role: UserRole;
-        is_active: boolean;
       }>(
-        `INSERT INTO users (phone_number, phone_hash, role, is_phone_verified, is_active, last_login_at)
-         VALUES ($1, $2, 'driver', TRUE, TRUE, NOW())
-         RETURNING id, phone_number, email, role, is_active`,
-        [phoneNumber, phoneHash]
+        `INSERT INTO users (phone_number, phone_hash, role, is_phone_verified, is_active, pin_hash, last_login_at)
+         VALUES ($1, $2, 'driver', TRUE, TRUE, $3, NOW())
+         RETURNING id, phone_number, email, role`,
+        [phoneNumber, phoneHash, pinHash]
       );
-      user = inserted.rows[0];
-    }
+      const user = inserted.rows[0];
+      const trialGranted = await provisionOneTimeFreeTrial(client, user.id, phoneHash);
+      await seedDriverDefaults(client, user.id);
 
-    const trialGranted = await provisionOneTimeFreeTrial(client, user.id, phoneHash);
-    await seedDriverDefaults(client, user.id);
+      logger.info('Driver 4-digit PIN registration succeeded', {
+        userId: user.id,
+        trialGranted,
+      });
 
-    const tokens = await createSessionTokens(
-      client,
-      { id: user.id, phoneNumber: user.phone_number, role: user.role },
-      meta
-    );
-
-    const profileRes = await client.query<{
-      full_name: string;
-      city: string;
-      vehicle_type: string;
-      vehicle_number: string | null;
-      preferred_language: string;
-      profile_completed: boolean;
-    }>(
-      `SELECT full_name, city, vehicle_type, vehicle_number, preferred_language, profile_completed
-       FROM driver_profiles WHERE user_id = $1 LIMIT 1`,
-      [user.id]
-    );
-
-    logger.info('Driver OTP authentication succeeded', {
-      userId: user.id,
-      isNewUser,
-      trialGranted,
-    });
-
-    return {
-      accessToken: tokens.accessToken,
-      refreshToken: tokens.refreshToken,
-      sessionId: tokens.sessionId,
-      trialGranted,
-      user: {
-        id: user.id,
-        phoneNumber: user.phone_number,
-        email: user.email,
-        role: user.role,
-        isPhoneVerified: true,
-        profileCompleted: Boolean(profileRes.rows[0]?.profile_completed),
-        profile: profileRes.rows[0]
-          ? {
-            fullName: profileRes.rows[0].full_name,
-            city: profileRes.rows[0].city,
-            vehicleType: profileRes.rows[0].vehicle_type,
-            vehicleNumber: profileRes.rows[0].vehicle_number,
-            preferredLanguage: profileRes.rows[0].preferred_language,
-          }
-          : null,
-      },
-    };
-  }, { role: 'system_auth' });
+      return buildDriverAuthResponse(client, user, meta, trialGranted);
+    }, { role: 'system_auth' })
+  );
 
   const authoritativeSub = await getAuthoritativeSubscription(authResult.user.id);
   return {
     ...authResult,
     subscription: authoritativeSub,
   };
+}
+
+export async function loginWithPin(
+  rawPhone: string,
+  pin: string,
+  meta: SessionMeta
+) {
+  if (!/^\d{4}$/.test(pin)) {
+    throw new AppError('PIN must be a 4-digit number.', 400, 'INVALID_PIN_FORMAT');
+  }
+  const phoneNumber = normalizeIndianPhone(rawPhone);
+
+  const authResult = await withKeyLock(`pin:${phoneNumber}`, () =>
+    withTransaction(async (client) => {
+      const existingRes = await client.query<{
+        id: string;
+        phone_number: string;
+        email: string | null;
+        role: UserRole;
+        is_active: boolean;
+        pin_hash: string | null;
+        pin_failed_attempts: number;
+        pin_locked_until: Date | null;
+      }>(
+        `SELECT id, phone_number, email, role, is_active, pin_hash, pin_failed_attempts, pin_locked_until
+         FROM users
+         WHERE phone_number = $1 AND deleted_at IS NULL
+         LIMIT 1`,
+        [phoneNumber]
+      );
+
+      const user = existingRes.rows[0];
+      if (!user) {
+        await verifyPassword(pin, await getDummyPasswordHash());
+        throw new AppError('Invalid mobile number or 4-digit PIN.', 401, 'INVALID_CREDENTIALS');
+      }
+      if (user.role !== 'driver') {
+        throw new AppError(
+          'Administrator accounts must sign in using email and password.',
+          403,
+          'ADMIN_PIN_FORBIDDEN'
+        );
+      }
+      if (!user.is_active) {
+        throw new AppError('This account has been suspended.', 403, 'ACCOUNT_SUSPENDED');
+      }
+      if (user.pin_locked_until && new Date(user.pin_locked_until).getTime() > Date.now()) {
+        const retryAfterSeconds = Math.ceil(
+          (new Date(user.pin_locked_until).getTime() - Date.now()) / 1000
+        );
+        throw new AppError(
+          'Account temporarily locked due to failed PIN attempts. Please try again later.',
+          429,
+          'PIN_ACCOUNT_LOCKED',
+          { retryAfterSeconds }
+        );
+      }
+      if (!user.pin_hash) {
+        throw new AppError(
+          'No 4-digit PIN is configured for this account. Please register a new account or contact support.',
+          400,
+          'PIN_NOT_SET'
+        );
+      }
+
+      const valid = await verifyPassword(pin, user.pin_hash);
+      if (!valid) {
+        const nextAttempts = Number(user.pin_failed_attempts ?? 0) + 1;
+        const reachedLimit = nextAttempts >= PIN_MAX_ATTEMPTS;
+        const lockedUntil = reachedLimit
+          ? new Date(Date.now() + PIN_LOCKOUT_SECONDS * 1000)
+          : null;
+        await client.query(
+          `UPDATE users
+           SET pin_failed_attempts = $1,
+               pin_locked_until = $2,
+               updated_at = NOW()
+           WHERE id = $3`,
+          [nextAttempts, lockedUntil, user.id]
+        );
+        if (reachedLimit) {
+          throw new AppError(
+            'Maximum PIN attempts exceeded. Account locked for 15 minutes.',
+            429,
+            'PIN_ACCOUNT_LOCKED',
+            { retryAfterSeconds: PIN_LOCKOUT_SECONDS }
+          );
+        }
+        throw new AppError('Invalid mobile number or 4-digit PIN.', 401, 'INVALID_CREDENTIALS', {
+          attemptsRemaining: PIN_MAX_ATTEMPTS - nextAttempts,
+        });
+      }
+
+      await client.query(
+        `UPDATE users
+         SET pin_failed_attempts = 0,
+             pin_locked_until = NULL,
+             is_phone_verified = TRUE,
+             last_login_at = NOW(),
+             updated_at = NOW()
+         WHERE id = $1`,
+        [user.id]
+      );
+
+      await seedDriverDefaults(client, user.id);
+
+      logger.info('Driver 4-digit PIN login succeeded', { userId: user.id });
+
+      return buildDriverAuthResponse(client, user, meta, false);
+    }, { role: 'system_auth' })
+  );
+
+  const authoritativeSub = await getAuthoritativeSubscription(authResult.user.id);
+  return {
+    ...authResult,
+    subscription: authoritativeSub,
+  };
+}
+
+export async function changeDriverPin(userId: string, currentPin: string, newPin: string) {
+  if (!/^\d{4}$/.test(currentPin) || !/^\d{4}$/.test(newPin)) {
+    throw new AppError('PIN must be a 4-digit number.', 400, 'INVALID_PIN_FORMAT');
+  }
+  const newHash = await hashPassword(newPin);
+  return withTransaction(async (client) => {
+    const res = await client.query<{ pin_hash: string | null }>(
+      `SELECT pin_hash FROM users WHERE id = $1 AND role = 'driver' AND deleted_at IS NULL LIMIT 1`,
+      [userId]
+    );
+    const row = res.rows[0];
+    if (!row) {
+      throw new AppError('Driver account not found.', 404, 'USER_NOT_FOUND');
+    }
+    if (row.pin_hash) {
+      const valid = await verifyPassword(currentPin, row.pin_hash);
+      if (!valid) {
+        throw new AppError('Current 4-digit PIN is incorrect.', 401, 'INVALID_PIN');
+      }
+    }
+    await client.query(
+      `UPDATE users SET pin_hash = $1, pin_failed_attempts = 0, pin_locked_until = NULL, updated_at = NOW() WHERE id = $2`,
+      [newHash, userId]
+    );
+    return { pinUpdated: true };
+  }, { role: 'system_auth' });
 }
 
 export async function refreshSession(refreshToken: string, meta: SessionMeta) {

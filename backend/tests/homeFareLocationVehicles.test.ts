@@ -14,20 +14,14 @@ describe('Home, Fare Comparison (≥ / > / =), Delay, Location Filter, Vehicles 
   beforeAll(async () => {
     await resetTestDatabase();
 
-    const otpA = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: '9876577001', purpose: 'register' });
     const verA = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: '9876577001', otp: otpA.body.data.devOtp, purpose: 'register' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: '9876577001', pin: '1234' });
     driverAToken = verA.body.data.accessToken;
 
-    const otpB = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: '9876577002', purpose: 'register' });
     const verB = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: '9876577002', otp: otpB.body.data.devOtp, purpose: 'register' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: '9876577002', pin: '5678' });
     driverBToken = verB.body.data.accessToken;
   });
 

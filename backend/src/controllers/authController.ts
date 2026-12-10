@@ -2,12 +2,13 @@ import { NextFunction, Request, Response } from 'express';
 import {
   AdminChangePasswordInput,
   AdminLoginInput,
+  DriverChangePinInput,
+  DriverPinLoginInput,
+  DriverPinRegisterInput,
   DriverProfileInput,
   FcmTokenInput,
   LogoutInput,
   RefreshSessionInput,
-  RequestOtpInput,
-  VerifyOtpInput,
 } from '../models/authSchemas';
 import * as authService from '../services/authService';
 import {
@@ -26,25 +27,38 @@ function extractSessionMeta(req: Request, deviceLabel?: string) {
   };
 }
 
-export async function requestOtp(req: Request, res: Response, next: NextFunction): Promise<void> {
+export async function registerWithPin(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const body = req.body as RequestOtpInput;
-    const data = await authService.requestOtp(body.phoneNumber, body.purpose);
+    const body = req.body as DriverPinRegisterInput;
+    const data = await authService.registerWithPin(
+      body.phoneNumber,
+      body.pin,
+      extractSessionMeta(req, body.deviceLabel)
+    );
     res.json({ success: true, data });
   } catch (err) {
     next(err);
   }
 }
 
-export async function verifyOtp(req: Request, res: Response, next: NextFunction): Promise<void> {
+export async function loginWithPin(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
-    const body = req.body as VerifyOtpInput;
-    const data = await authService.verifyOtp(
+    const body = req.body as DriverPinLoginInput;
+    const data = await authService.loginWithPin(
       body.phoneNumber,
-      body.otp,
-      body.purpose,
+      body.pin,
       extractSessionMeta(req, body.deviceLabel)
     );
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function changeDriverPin(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const body = req.body as DriverChangePinInput;
+    const data = await authService.changeDriverPin(req.user!.id, body.currentPin, body.newPin);
     res.json({ success: true, data });
   } catch (err) {
     next(err);

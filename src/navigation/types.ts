@@ -6,7 +6,6 @@ export type RootStackParamList = {
   Onboarding: undefined;
   Login: undefined;
   Register: undefined;
-  OtpVerification: { phoneNumber: string; purpose: 'login' | 'register'; devOtp?: string };
   DriverProfileSetup: { isEditing?: boolean } | undefined;
   MainTabs: undefined;
   RideAssistant: undefined;

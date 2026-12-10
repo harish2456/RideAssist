@@ -60,16 +60,10 @@ const phase2Gateway: RazorpayGateway = {
   },
 };
 
-async function registerDriver(phone: string, deviceLabel = 'POCO F6') {
-  const reqRes = await request(app)
-    .post('/api/v1/auth/request-otp')
-    .send({ phoneNumber: phone, purpose: 'register' });
-  expect(reqRes.status).toBe(200);
-  const otp = reqRes.body.data.devOtp as string;
-
+async function registerDriver(phone: string, deviceLabel = 'POCO F6', pin = '1234') {
   const verRes = await request(app)
-    .post('/api/v1/auth/verify-otp')
-    .send({ phoneNumber: phone, otp, purpose: 'register', deviceLabel });
+    .post('/api/v1/auth/register')
+    .send({ phoneNumber: phone, pin, deviceLabel });
   expect(verRes.status).toBe(200);
   return {
     accessToken: verRes.body.data.accessToken as string,
@@ -222,17 +216,13 @@ describe('Phase 2 Hardening — Payment Integrity, Audit Trail, Session Revocati
   });
 
   it('Revokes all active sessions immediately via POST /api/v1/auth/logout-all across devices', async () => {
-    const session1 = await registerDriver('+919876541003', 'Phone A');
+    const session1 = await registerDriver('+919876541003', 'Phone A', '1234');
     // Second login creates a second concurrent session for the same driver
-    const req2 = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: '+919876541003', purpose: 'login' });
     const ver2 = await request(app)
-      .post('/api/v1/auth/verify-otp')
+      .post('/api/v1/auth/login')
       .send({
         phoneNumber: '+919876541003',
-        otp: req2.body.data.devOtp,
-        purpose: 'login',
+        pin: '1234',
         deviceLabel: 'Phone B',
       });
     expect(ver2.status).toBe(200);
@@ -407,12 +397,9 @@ describe('Phase 2 Hardening — Payment Integrity, Audit Trail, Session Revocati
     expect(reg.subscription.entitlement?.signature).toBeTruthy();
 
     // 1. Re-login preserves the SAME trial record (never resets or grants a second trial)
-    const loginReq = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: phone, purpose: 'login' });
     const loginVer = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: phone, otp: loginReq.body.data.devOtp, purpose: 'login' });
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber: phone, pin: '1234' });
     expect(loginVer.status).toBe(200);
     expect(loginVer.body.data.trialGranted).toBe(false);
     expect(loginVer.body.data.subscription.subscriptionId).toBe(reg.subscription.subscriptionId);

@@ -53,12 +53,9 @@ const fixtures = JSON.parse(
 ) as GoldenFixtureFile;
 
 async function registerDriver(phone: string) {
-  const reqRes = await request(app)
-    .post('/api/v1/auth/request-otp')
-    .send({ phoneNumber: phone, purpose: 'register' });
   const verRes = await request(app)
-    .post('/api/v1/auth/verify-otp')
-    .send({ phoneNumber: phone, otp: reqRes.body.data.devOtp, purpose: 'register' });
+    .post('/api/v1/auth/register')
+    .send({ phoneNumber: phone, pin: '1234' });
   return {
     token: verRes.body.data.accessToken as string,
     userId: verRes.body.data.user.id as string,

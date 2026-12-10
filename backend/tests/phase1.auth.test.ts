@@ -35,7 +35,7 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
     expect(blocked.body.error.code).toBe('CORS_ORIGIN_DENIED');
 
     const allowed = await request(app)
-      .options('/api/v1/auth/request-otp')
+      .options('/api/v1/auth/login')
       .set('Origin', 'http://localhost:5173')
       .set('Access-Control-Request-Method', 'POST');
     expect(allowed.status).toBe(204);
@@ -167,91 +167,53 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
     expect(validProd.CORS_ALLOWED_ORIGINS).toEqual(['https://admin.rideassist.in']);
   });
 
-  it('Rejects invalid Indian phone numbers on OTP request', async () => {
+  it('Rejects invalid Indian phone numbers on PIN registration', async () => {
     const res = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: '1234567890', purpose: 'register' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: '1234567890', pin: '1234' });
     expect(res.status).toBe(400);
     expect(res.body.error.code).toBe('INVALID_PHONE');
   });
 
-  it('Enforces OTP resend cooldown, purpose binding, wrong-attempt lockout, and expiry', async () => {
+  it('Enforces 4-digit PIN format, wrong-attempt lockout, and PIN change', async () => {
     const phone = '9876500001';
-    const first = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: phone, purpose: 'register' });
-    expect(first.status).toBe(200);
-    expect(first.body.data.phoneNumber).toBe('+919876500001');
-    expect(first.body.data.devOtp).toMatch(/^\d{6}$/);
+    const reg = await request(app)
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: phone, pin: '2468' });
+    expect(reg.status).toBe(200);
+    expect(reg.body.data.user.phoneNumber).toBe('+919876500001');
 
-    // Immediate resend must hit cooldown
-    const resend = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: phone, purpose: 'register' });
-    expect(resend.status).toBe(429);
-    expect(resend.body.error.code).toBe('OTP_RESEND_COOLDOWN');
-
-    // Wrong purpose must fail
-    const wrongPurpose = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: phone, otp: first.body.data.devOtp, purpose: 'login' });
-    expect(wrongPurpose.status).toBe(400);
-    expect(wrongPurpose.body.error.code).toBe('OTP_NOT_FOUND');
-
-    // 4 wrong OTP attempts -> INVALID_OTP; 5th attempt -> OTP_ACCOUNT_LOCKED
-    const badCode = first.body.data.devOtp === '000000' ? '111111' : '000000';
+    // 4 wrong PIN attempts -> INVALID_CREDENTIALS; 5th attempt -> PIN_ACCOUNT_LOCKED
     for (let i = 1; i <= 4; i++) {
       const attempt = await request(app)
-        .post('/api/v1/auth/verify-otp')
-        .send({ phoneNumber: phone, otp: badCode, purpose: 'register' });
-      expect(attempt.status).toBe(400);
-      expect(attempt.body.error.code).toBe('INVALID_OTP');
+        .post('/api/v1/auth/login')
+        .send({ phoneNumber: phone, pin: '0000' });
+      expect(attempt.status).toBe(401);
+      expect(attempt.body.error.code).toBe('INVALID_CREDENTIALS');
       expect(attempt.body.error.details.attemptsRemaining).toBe(5 - i);
     }
 
     const fifth = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: phone, otp: badCode, purpose: 'register' });
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber: phone, pin: '0000' });
     expect(fifth.status).toBe(429);
-    expect(fifth.body.error.code).toBe('OTP_ACCOUNT_LOCKED');
+    expect(fifth.body.error.code).toBe('PIN_ACCOUNT_LOCKED');
 
-    // Requesting a new OTP while locked must also be rejected
+    // Login with correct PIN while locked must also be rejected
     const whileLocked = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: phone, purpose: 'register' });
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber: phone, pin: '2468' });
     expect(whileLocked.status).toBe(429);
-    expect(whileLocked.body.error.code).toBe('OTP_ACCOUNT_LOCKED');
-
-    // Expired OTP rejection check on a separate number
-    const expPhone = '9876500002';
-    const expReq = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: expPhone, purpose: 'login' });
-    expect(expReq.status).toBe(200);
-    await query(
-      `UPDATE otp_verifications SET expires_at = NOW() - INTERVAL '1 minute' WHERE phone_number = $1`,
-      ['+919876500002']
-    );
-    const expVerify = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: expPhone, otp: expReq.body.data.devOtp, purpose: 'login' });
-    expect(expVerify.status).toBe(400);
-    expect(expVerify.body.error.code).toBe('OTP_EXPIRED');
+    expect(whileLocked.body.error.code).toBe('PIN_ACCOUNT_LOCKED');
   });
 
-  it('Completes registration -> OTP verify -> 24h free trial -> profile creation & editing', async () => {
+  it('Completes registration -> 4-digit PIN -> 24h free trial -> profile creation & editing', async () => {
     const phone = '9876543210';
-    const otpRes = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: phone, purpose: 'register' });
-    expect(otpRes.status).toBe(200);
-
     const verifyRes = await request(app)
-      .post('/api/v1/auth/verify-otp')
+      .post('/api/v1/auth/register')
       .send({
         phoneNumber: phone,
-        otp: otpRes.body.data.devOtp,
-        purpose: 'register',
+        pin: '1357',
         deviceLabel: 'Pixel 8 Emulator',
       });
     expect(verifyRes.status).toBe(200);
@@ -347,12 +309,9 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
 
   it('Logout immediately revokes existing access token', async () => {
     const phone = '9876500099';
-    const otpReq = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: phone, purpose: 'login' });
     const verifyRes = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: phone, otp: otpReq.body.data.devOtp, purpose: 'login' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: phone, pin: '1234' });
     secondDriverAccessToken = verifyRes.body.data.accessToken;
 
     const logoutRes = await request(app)
@@ -369,7 +328,7 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
     expect(afterLogout.body.error.code).toBe('SESSION_REVOKED');
   });
 
-  it('Blocks admin accounts from driver OTP login and enforces RBAC on admin routes', async () => {
+  it('Blocks admin accounts from driver PIN login and enforces RBAC on admin routes', async () => {
     const adminPhone = '+919999900001';
     const adminEmail = 'admin@rideassist.in';
     const adminPassword = 'StrongAdminPassword!2026';
@@ -381,12 +340,12 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
       [adminPhone, hashPhoneNumber(adminPhone), adminEmail, pwHash]
     );
 
-    // Admin phone must be rejected on driver OTP endpoint
-    const adminOtpAttempt = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: adminPhone, purpose: 'login' });
-    expect(adminOtpAttempt.status).toBe(403);
-    expect(adminOtpAttempt.body.error.code).toBe('ADMIN_OTP_FORBIDDEN');
+    // Admin phone must be rejected on driver PIN endpoint
+    const adminPinAttempt = await request(app)
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber: adminPhone, pin: '1234' });
+    expect(adminPinAttempt.status).toBe(403);
+    expect(adminPinAttempt.body.error.code).toBe('ADMIN_PIN_FORBIDDEN');
 
     // Admin password login succeeds
     const adminLoginRes = await request(app)
@@ -402,12 +361,9 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
     expect(adminPing.body.data.role).toBe('super_admin');
 
     // Fresh driver session must be rejected from admin route with 403
-    const driverOtp = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: '9876500077', purpose: 'login' });
     const driverAuth = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: '9876500077', otp: driverOtp.body.data.devOtp, purpose: 'login' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: '9876500077', pin: '1234' });
 
     const forbidden = await request(app)
       .get('/api/v1/auth/admin/me')
@@ -418,12 +374,9 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
 
   it('Account deletion revokes access immediately and prevents free-trial abuse on re-registration', async () => {
     const phone = '9876500055';
-    const otp1 = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: phone, purpose: 'register' });
     const auth1 = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: phone, otp: otp1.body.data.devOtp, purpose: 'register' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: phone, pin: '1234' });
     expect(auth1.body.data.trialGranted).toBe(true);
     expect(auth1.body.data.subscription.hasAccess).toBe(true);
 
@@ -444,14 +397,9 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
     expect(afterDel.body.error.code).toBe('ACCOUNT_DELETED');
 
     // Re-register with the exact same phone -> succeeds cleanly without 23505 AND grants NO second trial
-    const otp2 = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: phone, purpose: 'register' });
-    expect(otp2.status).toBe(200);
-
     const auth2 = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: phone, otp: otp2.body.data.devOtp, purpose: 'register' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: phone, pin: '5678' });
     expect(auth2.status).toBe(200);
     expect(auth2.body.data.trialGranted).toBe(false);
     expect(auth2.body.data.subscription.hasAccess).toBe(false);

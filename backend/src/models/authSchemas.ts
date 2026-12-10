@@ -1,15 +1,20 @@
 import { z } from 'zod';
 
-export const requestOtpSchema = z.object({
+export const driverPinRegisterSchema = z.object({
   phoneNumber: z.string().min(10).max(24),
-  purpose: z.enum(['login', 'register']).default('login'),
+  pin: z.string().regex(/^\d{4}$/, 'PIN must be a 4-digit number.'),
+  deviceLabel: z.string().max(120).optional(),
 });
 
-export const verifyOtpSchema = z.object({
+export const driverPinLoginSchema = z.object({
   phoneNumber: z.string().min(10).max(24),
-  otp: z.string().regex(/^\d{6}$/, 'OTP must be a 6-digit code'),
-  purpose: z.enum(['login', 'register']).default('login'),
+  pin: z.string().regex(/^\d{4}$/, 'PIN must be a 4-digit number.'),
   deviceLabel: z.string().max(120).optional(),
+});
+
+export const driverChangePinSchema = z.object({
+  currentPin: z.string().regex(/^\d{4}$/, 'Current PIN must be a 4-digit number.'),
+  newPin: z.string().regex(/^\d{4}$/, 'New PIN must be a 4-digit number.'),
 });
 
 export const refreshSessionSchema = z.object({
@@ -48,8 +53,9 @@ export const fcmTokenSchema = z.object({
   fcmToken: z.string().min(10).max(512),
 });
 
-export type RequestOtpInput = z.infer<typeof requestOtpSchema>;
-export type VerifyOtpInput = z.infer<typeof verifyOtpSchema>;
+export type DriverPinRegisterInput = z.infer<typeof driverPinRegisterSchema>;
+export type DriverPinLoginInput = z.infer<typeof driverPinLoginSchema>;
+export type DriverChangePinInput = z.infer<typeof driverChangePinSchema>;
 export type RefreshSessionInput = z.infer<typeof refreshSessionSchema>;
 export type AdminChangePasswordInput = z.infer<typeof adminChangePasswordSchema>;
 export type LogoutInput = z.infer<typeof logoutSchema>;

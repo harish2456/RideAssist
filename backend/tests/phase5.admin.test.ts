@@ -43,12 +43,9 @@ describe('Phase 5 — Admin Dashboard Backend API, HttpOnly Cookie Auth & RBAC T
     standardAdminId = adminInsert.rows[0].id;
 
     // Register a driver + profile + ride opportunity + payment transaction
-    const otpReq = await request(app)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: '9876555001', purpose: 'register' });
     const verifyRes = await request(app)
-      .post('/api/v1/auth/verify-otp')
-      .send({ phoneNumber: '9876555001', otp: otpReq.body.data.devOtp, purpose: 'register' });
+      .post('/api/v1/auth/register')
+      .send({ phoneNumber: '9876555001', pin: '1234' });
     driverToken = verifyRes.body.data.accessToken;
     driverId = verifyRes.body.data.user.id;
 

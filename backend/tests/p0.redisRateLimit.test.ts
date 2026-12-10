@@ -97,30 +97,30 @@ describe('P0-5F — Redis Rate-Limit Store Wiring, Fail-Fast & Multi-Instance Un
     const appB = createApp();
 
     // Send 3 requests split across two separate Express instances (appA + appB)
-    const r1 = await request(appA).post('/api/v1/auth/request-otp').send({ phoneNumber: '123', purpose: 'login' });
-    const r2 = await request(appB).post('/api/v1/auth/request-otp').send({ phoneNumber: '123', purpose: 'login' });
-    const r3 = await request(appA).post('/api/v1/auth/request-otp').send({ phoneNumber: '123', purpose: 'login' });
+    const r1 = await request(appA).post('/api/v1/auth/login').send({ phoneNumber: '123', pin: '1234' });
+    const r2 = await request(appB).post('/api/v1/auth/login').send({ phoneNumber: '123', pin: '1234' });
+    const r3 = await request(appA).post('/api/v1/auth/login').send({ phoneNumber: '123', pin: '1234' });
     expect(r1.status).toBe(400);
     expect(r2.status).toBe(400);
     expect(r3.status).toBe(400);
 
     // 4th request on appB MUST be rate-limited (429) because counter is shared
-    const r4 = await request(appB).post('/api/v1/auth/request-otp').send({ phoneNumber: '123', purpose: 'login' });
+    const r4 = await request(appB).post('/api/v1/auth/login').send({ phoneNumber: '123', pin: '1234' });
     expect(r4.status).toBe(429);
     expect(r4.body.error.code).toBe('AUTH_RATE_LIMITED');
 
     // Wait for TTL expiry window (250ms) and verify counter resets
     await new Promise((resolve) => setTimeout(resolve, 300));
     const rAfterExpiry = await request(appA)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: '123', purpose: 'login' });
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber: '123', pin: '1234' });
     expect(rAfterExpiry.status).toBe(400);
 
     // Simulate store outage -> fails closed with 503 RATE_LIMIT_STORE_UNAVAILABLE (never leaks credentials)
     for (const s of createdStores) s.failNext = true;
     const rOutage = await request(appB)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: '123', purpose: 'login' });
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber: '123', pin: '1234' });
     expect(rOutage.status).toBe(503);
     expect(rOutage.body.error.code).toBe('RATE_LIMIT_STORE_UNAVAILABLE');
     expect(JSON.stringify(rOutage.body)).not.toContain('supersecret');
@@ -152,12 +152,12 @@ describeRealRedis('P0-5F — Live Redis Distributed Rate-Limit Integration Tests
 
     // Concurrent burst of 6 requests split evenly across Instance A and Instance B
     const results = await Promise.all([
-      request(appA).post('/api/v1/auth/request-otp').send({ phoneNumber: '123', purpose: 'login' }),
-      request(appB).post('/api/v1/auth/request-otp').send({ phoneNumber: '123', purpose: 'login' }),
-      request(appA).post('/api/v1/auth/request-otp').send({ phoneNumber: '123', purpose: 'login' }),
-      request(appB).post('/api/v1/auth/request-otp').send({ phoneNumber: '123', purpose: 'login' }),
-      request(appA).post('/api/v1/auth/request-otp').send({ phoneNumber: '123', purpose: 'login' }),
-      request(appB).post('/api/v1/auth/request-otp').send({ phoneNumber: '123', purpose: 'login' }),
+      request(appA).post('/api/v1/auth/login').send({ phoneNumber: '123', pin: '1234' }),
+      request(appB).post('/api/v1/auth/login').send({ phoneNumber: '123', pin: '1234' }),
+      request(appA).post('/api/v1/auth/login').send({ phoneNumber: '123', pin: '1234' }),
+      request(appB).post('/api/v1/auth/login').send({ phoneNumber: '123', pin: '1234' }),
+      request(appA).post('/api/v1/auth/login').send({ phoneNumber: '123', pin: '1234' }),
+      request(appB).post('/api/v1/auth/login').send({ phoneNumber: '123', pin: '1234' }),
     ]);
 
     const allowed = results.filter((r) => r.status === 400);
@@ -168,8 +168,8 @@ describeRealRedis('P0-5F — Live Redis Distributed Rate-Limit Integration Tests
     // Wait past Redis PEXPIRE window and confirm counter resets cleanly
     await new Promise((resolve) => setTimeout(resolve, 1400));
     const afterExpiry = await request(appB)
-      .post('/api/v1/auth/request-otp')
-      .send({ phoneNumber: '123', purpose: 'login' });
+      .post('/api/v1/auth/login')
+      .send({ phoneNumber: '123', pin: '1234' });
     expect(afterExpiry.status).toBe(400);
   }, 20_000);
 });

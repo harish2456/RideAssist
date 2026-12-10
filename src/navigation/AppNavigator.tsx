@@ -18,7 +18,6 @@ import { WelcomeScreen } from '../screens/onboarding/WelcomeScreen';
 import { OnboardingScreen } from '../screens/onboarding/OnboardingScreen';
 import { LoginScreen } from '../screens/auth/LoginScreen';
 import { RegisterScreen } from '../screens/auth/RegisterScreen';
-import { OtpVerificationScreen } from '../screens/auth/OtpVerificationScreen';
 import { DriverProfileSetupScreen } from '../screens/auth/DriverProfileSetupScreen';
 import { RideAssistantScreen } from '../screens/rides/RideAssistantScreen';
 import { FareFilterScreen } from '../screens/rides/FareFilterScreen';
@@ -60,7 +59,7 @@ export const AppNavigator: React.FC = () => {
   useEffect(() => {
     if (bootstrapping || isAuthenticated || !navigationRef.isReady()) return;
     const current = navigationRef.getCurrentRoute()?.name;
-    const publicRoutes = new Set(['Splash', 'Welcome', 'Onboarding', 'Login', 'Register', 'OtpVerification']);
+    const publicRoutes = new Set(['Splash', 'Welcome', 'Onboarding', 'Login', 'Register']);
     if (current && !publicRoutes.has(current)) {
       navigationRef.reset({ index: 0, routes: [{ name: 'Login' }] });
     }
@@ -161,7 +160,6 @@ export const AppNavigator: React.FC = () => {
         <Stack.Screen name="Onboarding" component={OnboardingScreen} />
         <Stack.Screen name="Login" component={LoginScreen} />
         <Stack.Screen name="Register" component={RegisterScreen} />
-        <Stack.Screen name="OtpVerification" component={OtpVerificationScreen} />
         <Stack.Screen name="DriverProfileSetup" component={DriverProfileSetupScreen} />
         <Stack.Screen name="MainTabs" component={MainTabNavigator} />
         <Stack.Screen name="RideAssistant" component={RideAssistantScreen} />
