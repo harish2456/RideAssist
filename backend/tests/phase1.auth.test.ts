@@ -130,6 +130,24 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
       })
     ).toThrow(/ENTITLEMENT_SIGNING_PRIVATE_KEY/);
 
+    expect(() =>
+      parseEnv({
+        NODE_ENV: 'production',
+        DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/rideassist',
+        JWT_ACCESS_SECRET: strongA,
+        JWT_REFRESH_SECRET: strongB,
+        OTP_HMAC_SECRET: strongC,
+        ENTITLEMENT_SIGNING_SECRET: strongD,
+        ENTITLEMENT_SIGNING_PRIVATE_KEY: strongEcKeyPem,
+        // Missing REDIS_URL must fail in production (no silent MemoryStore fallback)
+        OTP_MODE: 'msg91',
+        RAZORPAY_KEY_ID: 'rzp_live_1234567890',
+        RAZORPAY_KEY_SECRET: 'live_secret_1234567890',
+        RAZORPAY_WEBHOOK_SECRET: 'live_webhook_1234567890',
+        CORS_ALLOWED_ORIGINS: 'https://admin.rideassist.in',
+      })
+    ).toThrow(/REDIS_URL/);
+
     const validProd = parseEnv({
       NODE_ENV: 'production',
       DATABASE_URL: 'postgresql://user:pass@db.example.com:5432/rideassist',
@@ -138,6 +156,7 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
       OTP_HMAC_SECRET: strongC,
       ENTITLEMENT_SIGNING_SECRET: strongD,
       ENTITLEMENT_SIGNING_PRIVATE_KEY: strongEcKeyPem,
+      REDIS_URL: 'rediss://default:secret@redis.internal:6379/0',
       OTP_MODE: 'msg91',
       RAZORPAY_KEY_ID: 'rzp_live_1234567890',
       RAZORPAY_KEY_SECRET: 'live_secret_1234567890',

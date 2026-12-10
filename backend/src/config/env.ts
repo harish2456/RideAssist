@@ -200,6 +200,9 @@ export function parseEnv(source: Record<string, string | undefined> = process.en
     if (!d.ENTITLEMENT_SIGNING_PRIVATE_KEY || looksLikePlaceholder(d.ENTITLEMENT_SIGNING_PRIVATE_KEY)) {
       throw new Error('ENTITLEMENT_SIGNING_PRIVATE_KEY (ECDSA P-256 PEM or base64 PKCS8) is required in staging/production.');
     }
+    if (!d.REDIS_URL || looksLikePlaceholder(d.REDIS_URL)) {
+      throw new Error('REDIS_URL is required in staging/production for distributed rate limiting.');
+    }
   } else if (jwtAccessSecret === jwtRefreshSecret) {
     throw new Error('JWT_ACCESS_SECRET and JWT_REFRESH_SECRET must be distinct.');
   }
