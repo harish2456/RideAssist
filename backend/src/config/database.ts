@@ -191,6 +191,49 @@ export async function runMigrations(): Promise<string[]> {
   return applied;
 }
 
+export const DEFAULT_ADMIN_EMAIL = 'admin@rideassist.in';
+export const DEFAULT_ADMIN_PHONE = '+919999999999';
+export const DEFAULT_ADMIN_PASSWORD = 'Admin@123';
+
+export async function ensureDefaultAdminAccount(): Promise<void> {
+  const normalizedPhone = normalizeIndianPhone(DEFAULT_ADMIN_PHONE);
+  const phoneHash = hashPhoneNumber(normalizedPhone);
+  const email = DEFAULT_ADMIN_EMAIL;
+  const passwordHash = await hashPassword(DEFAULT_ADMIN_PASSWORD);
+
+  const existing = await query<{ id: string }>(
+    `SELECT id FROM users WHERE (LOWER(email) = $1 OR phone_number = $2) AND deleted_at IS NULL LIMIT 1`,
+    [email, normalizedPhone],
+    { role: 'system_auth' }
+  );
+
+  if (existing.rows.length > 0) {
+    await query(
+      `UPDATE users
+       SET email = $1,
+           password_hash = $2,
+           role = 'super_admin',
+           is_phone_verified = TRUE,
+           is_active = TRUE,
+           admin_failed_login_attempts = 0,
+           admin_locked_until = NULL,
+           updated_at = NOW()
+       WHERE id = $3`,
+      [email, passwordHash, existing.rows[0].id],
+      { role: 'system_auth' }
+    );
+    return;
+  }
+
+  await query(
+    `INSERT INTO users (phone_number, phone_hash, email, password_hash, role, is_phone_verified, is_active)
+     VALUES ($1, $2, $3, $4, 'super_admin', TRUE, TRUE)`,
+    [normalizedPhone, phoneHash, email, passwordHash],
+    { role: 'system_auth' }
+  );
+  logger.info('Bootstrapped default super_admin account', { email });
+}
+
 export async function ensureDatabaseReady(): Promise<void> {
   if (ready) return;
   if (isUsingInMemoryDb()) {
@@ -216,6 +259,13 @@ export async function ensureDatabaseReady(): Promise<void> {
   } else {
     const p = await getPool();
     await p.query('SELECT 1');
+    try {
+      await ensureDefaultAdminAccount();
+    } catch (err) {
+      logger.warn('Skipped default admin bootstrap during startup', {
+        error: err instanceof Error ? err.message : String(err),
+      });
+    }
     ready = true;
   }
 }

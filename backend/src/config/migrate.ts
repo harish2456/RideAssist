@@ -1,4 +1,4 @@
-import { getPool, query, runMigrations } from './database';
+import { ensureDefaultAdminAccount, getPool, query, runMigrations } from './database';
 import { env } from './env';
 import { hashPassword, hashPhoneNumber, normalizeIndianPhone } from '../utils/crypto';
 import { logger } from '../utils/logger';
@@ -37,6 +37,7 @@ async function bootstrapAdminFromEnv(): Promise<void> {
 async function main(): Promise<void> {
   try {
     const applied = await runMigrations();
+    await ensureDefaultAdminAccount();
     await bootstrapAdminFromEnv();
     logger.info('Migration runner finished', { appliedCount: applied.length });
   } catch (err) {

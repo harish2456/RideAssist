@@ -1,5 +1,3 @@
-import { Platform } from 'react-native';
-
 export const PRESET_MINIMUM_FARES = [100, 150, 200, 250, 300, 350, 400, 500] as const;
 
 export const NOTIFICATION_DELAY_OPTIONS = [1, 2, 3, 4, 5] as const;
@@ -74,13 +72,7 @@ export const SUPPORTED_PLATFORM_CATALOG = [
   },
 ] as const;
 
-const IS_DEV_BUNDLE = typeof __DEV__ !== 'undefined' && __DEV__;
-
-export const DEFAULT_API_BASE_URL = IS_DEV_BUNDLE
-  ? Platform.OS === 'android'
-    ? 'http://127.0.0.1:4000/api/v1'
-    : 'http://localhost:4000/api/v1'
-  : 'https://api.rideassist.in/api/v1';
+export const DEFAULT_API_BASE_URL = 'https://rideassist-duwl.onrender.com/api/v1';
 
 export const UI_PREF_KEYS = {
   ONBOARDING_DONE: '@rideassist/ui/onboarding_done',
