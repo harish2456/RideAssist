@@ -385,7 +385,7 @@ describe('Phase 2 Hardening — Payment Integrity, Audit Trail, Session Revocati
     expect(appGradle).toContain('shrinkResources enableProguardInReleaseBuilds');
 
     const mobileConfig = fs.readFileSync(path.join(repoRoot, 'src/constants/config.ts'), 'utf8');
-    expect(mobileConfig).toContain("https://api.rideassist.in/api/v1");
+    expect(mobileConfig).toContain("https://rideassist-duwl.onrender.com/api/v1");
   });
 
   it('Section 9 E2E — Trial expiry, cancelled/failed payment retry, Yearly ₹1,999 purchase, partial refund retaining access, and full refund revoking entitlement', async () => {
