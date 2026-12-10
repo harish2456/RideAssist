@@ -28,6 +28,8 @@ const MIGRATION_FILES = [
   '008_p0_rls_hardening.sql',
   '009_p0_rls_role_grant.sql',
   '010_phase1_porter_and_defaults.sql',
+  '011_phase2_payment_audit.sql',
+  '012_phase2_rls_payment_audit.sql',
 ] as const;
 
 const ALL_RLS_TABLES = [
@@ -50,6 +52,7 @@ const ALL_RLS_TABLES = [
   'driver_vehicles',
   'payment_refunds',
   'admin_audit_logs',
+  'payment_audit_logs',
 ] as const;
 
 async function applyMigrationsIdempotently(pool: Pool): Promise<string[]> {
@@ -173,7 +176,7 @@ describeRealPg('P0-6 — Real PostgreSQL 15+ Migrations, FORCE RLS & Cross-Drive
     }
   });
 
-  it('Verifies migrations 001–009 are repeatable, rideassist_app is NOLOGIN NOBYPASSRLS, and FORCE RLS is active on all 19 domain tables', async () => {
+  it('Verifies migrations 001–012 are repeatable, rideassist_app is NOLOGIN NOBYPASSRLS, and FORCE RLS is active on all 20 domain tables', async () => {
     // Repeatability check: second pass applies 0 new migrations
     const reApplied = await applyMigrationsIdempotently(pool);
     expect(reApplied).toEqual([]);
@@ -218,6 +221,7 @@ describeRealPg('P0-6 — Real PostgreSQL 15+ Migrations, FORCE RLS & Cross-Drive
       expect((await client.query('SELECT id FROM payment_transactions')).rows).toHaveLength(0);
       expect((await client.query('SELECT id FROM payment_refunds')).rows).toHaveLength(0);
       expect((await client.query('SELECT id FROM admin_audit_logs')).rows).toHaveLength(0);
+      expect((await client.query('SELECT id FROM payment_audit_logs')).rows).toHaveLength(0);
       await client.query('COMMIT');
 
       // 2. Driver A CAN read own profile, vehicle, subscription, and payment
@@ -305,6 +309,23 @@ describeRealPg('P0-6 — Real PostgreSQL 15+ Migrations, FORCE RLS & Cross-Drive
       // Append-only: rideassist_app has only SELECT, INSERT on admin_audit_logs (no DELETE privilege)
       await expect(
         client.query('DELETE FROM admin_audit_logs WHERE id = $1', [auditIns.rows[0].id])
+      ).rejects.toThrow();
+      await client.query('ROLLBACK');
+
+      // 6. Phase 2 payment_audit_logs: admin/system_auth can INSERT & SELECT, but DELETE is denied (append-only)
+      await client.query('BEGIN');
+      await client.query(`SET LOCAL ROLE rideassist_app`);
+      await client.query(`SELECT set_config('app.current_user_id', '', true)`);
+      await client.query(`SELECT set_config('app.current_user_role', 'admin', true)`);
+      const payAuditIns = await client.query<{ id: string }>(
+        `INSERT INTO payment_audit_logs (transaction_id, user_id, event_type, actor_type, new_status)
+         VALUES ($1, $2, 'order_created', 'system', 'created')
+         RETURNING id`,
+        [paymentAId, driverAId]
+      );
+      expect(payAuditIns.rows).toHaveLength(1);
+      await expect(
+        client.query('DELETE FROM payment_audit_logs WHERE id = $1', [payAuditIns.rows[0].id])
       ).rejects.toThrow();
       await client.query('ROLLBACK');
     } finally {

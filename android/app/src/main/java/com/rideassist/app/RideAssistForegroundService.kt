@@ -439,11 +439,11 @@ class RideAssistForegroundService : Service() {
 
         bubble.setOnTouchListener { _, event ->
             val lp = layoutParams ?: return@setOnTouchListener false
-            val screenW = resources.displayMetrics.widthPixels
-            val screenH = resources.displayMetrics.heightPixels
+            val touchScreenW = resources.displayMetrics.widthPixels
+            val touchScreenH = resources.displayMetrics.heightPixels
             val marginX = dp(10)
             val minY = dp(36)
-            val maxY = (screenH - dp(120)).coerceAtLeast(minY)
+            val maxY = (touchScreenH - dp(120)).coerceAtLeast(minY)
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
                     edgeSnapAnimator?.cancel()
@@ -461,7 +461,7 @@ class RideAssistForegroundService : Service() {
                         dragging = true
                     }
                     val viewW = rootContainer?.width?.takeIf { it > 0 } ?: dp(120)
-                    lp.x = (startX + dx).coerceIn(0, (screenW - viewW).coerceAtLeast(0))
+                    lp.x = (startX + dx).coerceIn(0, (touchScreenW - viewW).coerceAtLeast(0))
                     lp.y = (startY + dy).coerceIn(minY, maxY)
                     safeUpdateLayout(lp)
                     true
@@ -474,10 +474,10 @@ class RideAssistForegroundService : Service() {
                     } else if (!panelExpanded) {
                         val viewW = bubble.width.takeIf { it > 0 } ?: dp(120)
                         val centerX = lp.x + (viewW / 2)
-                        val targetX = if (centerX < screenW / 2) {
+                        val targetX = if (centerX < touchScreenW / 2) {
                             marginX
                         } else {
-                            (screenW - viewW - marginX).coerceAtLeast(marginX)
+                            (touchScreenW - viewW - marginX).coerceAtLeast(marginX)
                         }
                         RideAssistConfigStore.saveOverlayPosition(this@RideAssistForegroundService, targetX, lp.y)
                         animateHorizontalSnap(lp.x, targetX)

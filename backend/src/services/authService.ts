@@ -352,6 +352,37 @@ export async function verifyOtp(
         type: 'sms',
       });
       if (error) {
+        // Track failed verification attempts locally so lockout is enforced even in supabase OTP mode
+        const latestRow = await query<{ id: string; attempts: number; max_attempts: number }>(
+          `SELECT id, attempts, max_attempts
+           FROM otp_verifications
+           WHERE phone_number = $1 AND purpose = $2 AND consumed_at IS NULL
+           ORDER BY created_at DESC
+           LIMIT 1`,
+          [phoneNumber, purpose],
+          { role: 'system_auth' }
+        );
+        if (latestRow.rows[0]) {
+          const nextAttempts = Number(latestRow.rows[0].attempts) + 1;
+          const reachedLimit = nextAttempts >= Number(latestRow.rows[0].max_attempts);
+          const lockedUntil = reachedLimit ? new Date(Date.now() + env.OTP_LOCKOUT_SECONDS * 1000) : null;
+          await query(
+            `UPDATE otp_verifications
+             SET attempts = $1,
+                 locked_until = COALESCE($2, locked_until),
+                 consumed_at = CASE WHEN $3 THEN NOW() ELSE consumed_at END
+             WHERE id = $4`,
+            [nextAttempts, lockedUntil, reachedLimit, latestRow.rows[0].id],
+            { role: 'system_auth' }
+          );
+          if (reachedLimit) {
+            throw new AppError(
+              'Maximum OTP verification attempts exceeded. Please try again later.',
+              429,
+              'OTP_ACCOUNT_LOCKED'
+            );
+          }
+        }
         throw new AppError('Invalid or expired OTP code.', 400, 'INVALID_OTP');
       }
       await query(
@@ -664,21 +695,35 @@ export async function refreshSession(refreshToken: string, meta: SessionMeta) {
 
 export async function logoutSession(userId: string, sessionId: string, allDevices: boolean) {
   if (allDevices) {
-    await query(
+    const res = await query<{ id: string }>(
       `UPDATE user_sessions SET revoked_at = NOW(), updated_at = NOW()
-       WHERE user_id = $1 AND revoked_at IS NULL`,
+       WHERE user_id = $1 AND revoked_at IS NULL
+       RETURNING id`,
       [userId],
       { userId, role: 'system_auth' }
     );
-  } else {
-    await query(
-      `UPDATE user_sessions SET revoked_at = NOW(), updated_at = NOW()
-       WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL`,
-      [sessionId, userId],
-      { userId, role: 'system_auth' }
-    );
+    return { loggedOut: true, allDevices: true, revokedCount: res.rows.length };
   }
-  return { loggedOut: true, allDevices };
+  const res = await query<{ id: string }>(
+    `UPDATE user_sessions SET revoked_at = NOW(), updated_at = NOW()
+     WHERE id = $1 AND user_id = $2 AND revoked_at IS NULL
+     RETURNING id`,
+    [sessionId, userId],
+    { userId, role: 'system_auth' }
+  );
+  return { loggedOut: true, allDevices: false, revokedCount: res.rows.length };
+}
+
+export async function logoutAllSessions(userId: string) {
+  const res = await query<{ id: string }>(
+    `UPDATE user_sessions SET revoked_at = NOW(), updated_at = NOW()
+     WHERE user_id = $1 AND revoked_at IS NULL
+     RETURNING id`,
+    [userId],
+    { userId, role: 'system_auth' }
+  );
+  logger.info('Revoked all active sessions for user', { userId, revokedCount: res.rows.length });
+  return { loggedOut: true, allDevices: true, revokedCount: res.rows.length };
 }
 
 export async function adminLogin(email: string, password: string, meta: SessionMeta) {
@@ -1021,6 +1066,24 @@ export async function deleteDriverAccount(userId: string) {
       `UPDATE ride_preferences
        SET assistant_active = FALSE, floating_overlay_enabled = FALSE, updated_at = NOW()
        WHERE user_id = $1`,
+      [userId]
+    );
+
+    await client.query(
+      `UPDATE driver_vehicles
+       SET status = 'inactive', is_primary = FALSE, updated_at = NOW()
+       WHERE user_id = $1`,
+      [userId]
+    );
+
+    await client.query(
+      `UPDATE user_subscriptions
+       SET status = 'cancelled',
+           auto_renew = FALSE,
+           cancelled_at = COALESCE(cancelled_at, NOW()),
+           revoked_reason = COALESCE(revoked_reason, 'Account deleted by driver'),
+           updated_at = NOW()
+       WHERE user_id = $1 AND status IN ('trial', 'active')`,
       [userId]
     );
 

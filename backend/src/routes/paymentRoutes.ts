@@ -32,5 +32,6 @@ router.post(
   paymentController.recordFailure
 );
 router.get('/history', paymentController.getPaymentHistory);
+router.get('/orders/:orderId/status', paymentController.getOrderStatus);
 
 export default router;

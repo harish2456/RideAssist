@@ -113,27 +113,51 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
         val listenerConnected = RideNotificationListenerService.isListenerConnected
         val entitlementValid = RideAssistConfigStore.hasValidEntitlement(reactContext)
         val storedActive = RideAssistConfigStore.isAssistantActive(reactContext)
+        val overlayGranted = Settings.canDrawOverlays(reactContext)
+        val overlayRunning = RideAssistForegroundService.isRunning
 
-        // Reconcile stale local active flag if permission or server-signed entitlement was revoked
-        val effectiveAssistantActive = storedActive && listenerGranted && entitlementValid
-        if (storedActive && !effectiveAssistantActive) {
+        val decision = RideAssistServiceStateMachine.evaluateAssistantOperationalState(
+            storedActive = storedActive,
+            listenerGranted = listenerGranted,
+            listenerConnected = listenerConnected,
+            entitlementValid = entitlementValid,
+            overlayPermissionGranted = overlayGranted,
+            overlayRunning = overlayRunning
+        )
+
+        if (decision.shouldClearStaleActiveFlag) {
             RideAssistConfigStore.setAssistantActive(reactContext, false)
+            RideNotificationListenerService.cancelAllPendingAlerts()
         }
-        if (RideAssistForegroundService.isRunning && (!Settings.canDrawOverlays(reactContext) || !entitlementValid)) {
+        if (decision.shouldStopFloatingOverlay) {
             reactContext.stopService(Intent(reactContext, RideAssistForegroundService::class.java))
+        }
+        if (decision.shouldRequestListenerRebind) {
+            RideNotificationListenerService.requestRebindSafely(reactContext, force = false)
         }
 
         val map = Arguments.createMap().apply {
-            putBoolean("overlayPermissionGranted", Settings.canDrawOverlays(reactContext))
+            putBoolean("overlayPermissionGranted", overlayGranted)
             putBoolean("notificationListenerGranted", listenerGranted)
             putBoolean("notificationListenerConnected", listenerConnected)
             putBoolean("postNotificationsGranted", RideAssistAlertNotifier.canPostNotifications(reactContext))
             putBoolean("locationPermissionGranted", hasLocationPermission())
             putBoolean("floatingServiceRunning", RideAssistForegroundService.isRunning)
-            putBoolean("assistantServiceActive", effectiveAssistantActive)
+            putBoolean("assistantServiceActive", decision.effectiveAssistantActive)
+            putString("operationalState", decision.status.wireValue)
             putBoolean("entitlementValid", entitlementValid)
         }
         promise.resolve(map)
+    }
+
+    @ReactMethod
+    fun requestNotificationListenerRebind(promise: Promise) {
+        if (!isNotificationListenerEnabled()) {
+            promise.resolve(false)
+            return
+        }
+        val requested = RideNotificationListenerService.requestRebindSafely(reactContext, force = true)
+        promise.resolve(requested)
     }
 
     @ReactMethod
@@ -535,28 +559,37 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
 
     @ReactMethod
     fun startFloatingAssistant(promise: Promise) {
-        if (!RideAssistConfigStore.hasValidEntitlement(reactContext)) {
-            promise.reject("SUBSCRIPTION_REQUIRED", "Active subscription required to launch Floating Assistant.")
-            return
-        }
-        if (!Settings.canDrawOverlays(reactContext)) {
-            promise.reject("OVERLAY_PERMISSION_REQUIRED", "Grant Android Display over other apps permission first.")
-            return
-        }
-        if (RideAssistForegroundService.isRunning) {
-            // Prevent duplicate foreground services: refresh existing instance in place
-            val refreshIntent = Intent(reactContext, RideAssistForegroundService::class.java).apply {
-                action = RideAssistForegroundService.ACTION_REFRESH
+        val decision = RideAssistServiceStateMachine.evaluateOverlayStart(
+            overlayPermissionGranted = Settings.canDrawOverlays(reactContext),
+            entitlementValid = RideAssistConfigStore.hasValidEntitlement(reactContext),
+            alreadyRunning = RideAssistForegroundService.isRunning
+        )
+        when (decision) {
+            OverlayStartDecision.REJECT_NO_VALID_ENTITLEMENT -> {
+                promise.reject("SUBSCRIPTION_REQUIRED", "Active subscription required to launch Floating Assistant.")
+                return
             }
-            reactContext.startService(refreshIntent)
-            promise.resolve(true)
-            return
+            OverlayStartDecision.REJECT_NO_OVERLAY_PERMISSION -> {
+                promise.reject("OVERLAY_PERMISSION_REQUIRED", "Grant Android Display over other apps permission first.")
+                return
+            }
+            OverlayStartDecision.REFRESH_EXISTING_OVERLAY -> {
+                // Prevent duplicate foreground services: refresh existing instance in place
+                val refreshIntent = Intent(reactContext, RideAssistForegroundService::class.java).apply {
+                    action = RideAssistForegroundService.ACTION_REFRESH
+                }
+                reactContext.startService(refreshIntent)
+                promise.resolve(true)
+                return
+            }
+            OverlayStartDecision.START_NEW_FOREGROUND_SERVICE -> {
+                val intent = Intent(reactContext, RideAssistForegroundService::class.java).apply {
+                    action = RideAssistForegroundService.ACTION_START
+                }
+                ContextCompat.startForegroundService(reactContext, intent)
+                promise.resolve(true)
+            }
         }
-        val intent = Intent(reactContext, RideAssistForegroundService::class.java).apply {
-            action = RideAssistForegroundService.ACTION_START
-        }
-        ContextCompat.startForegroundService(reactContext, intent)
-        promise.resolve(true)
     }
 
     @ReactMethod

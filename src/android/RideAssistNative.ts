@@ -22,6 +22,7 @@ interface RideAssistNativeModuleSpec {
   }>;
   requestOverlayPermission(): Promise<boolean>;
   openNotificationListenerSettings(): Promise<boolean>;
+  requestNotificationListenerRebind?(): Promise<boolean>;
   requestPostNotificationsPermission(): Promise<boolean>;
   requestLocationPermission(): Promise<boolean>;
   getCurrentLocationName(): Promise<string>;
@@ -115,6 +116,7 @@ export const RideAssistNative = {
         notificationListenerConnected: false,
         postNotificationsGranted: false,
         floatingServiceRunning: false,
+        operationalState: 'off',
         entitlementValid: false,
       };
     }
@@ -127,6 +129,7 @@ export const RideAssistNative = {
         notificationListenerConnected: false,
         postNotificationsGranted: false,
         floatingServiceRunning: false,
+        operationalState: 'off',
         entitlementValid: false,
       };
     }
@@ -149,6 +152,15 @@ export const RideAssistNative = {
   async openNotificationListenerSettings(): Promise<boolean> {
     if (!nativeModule) return false;
     return nativeModule.openNotificationListenerSettings();
+  },
+
+  async requestNotificationListenerRebind(): Promise<boolean> {
+    if (!nativeModule || !nativeModule.requestNotificationListenerRebind) return false;
+    try {
+      return await nativeModule.requestNotificationListenerRebind();
+    } catch {
+      return false;
+    }
   },
 
   async requestPostNotificationsPermission(): Promise<boolean> {
@@ -324,6 +336,12 @@ export const RideAssistNative = {
   subscribeToFareUpdated(cb: (payload: { minimumFareInr: number }) => void): () => void {
     if (!emitter) return () => undefined;
     const sub = emitter.addListener('RideAssistFareUpdated', cb);
+    return () => sub.remove();
+  },
+
+  subscribeToListenerState(cb: (payload: { connected: boolean }) => void): () => void {
+    if (!emitter) return () => undefined;
+    const sub = emitter.addListener('RideAssistListenerStateChanged', cb);
     return () => sub.remove();
   },
 };

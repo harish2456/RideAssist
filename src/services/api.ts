@@ -213,9 +213,15 @@ export const rideAssistApi = {
   },
 
   logout(allDevices = false) {
-    return request<{ loggedOut: boolean }>('/auth/logout', {
+    return request<{ loggedOut: boolean; allDevices?: boolean; revokedCount?: number }>('/auth/logout', {
       method: 'POST',
       body: { allDevices },
+    });
+  },
+
+  logoutAll() {
+    return request<{ loggedOut: boolean; allDevices: boolean; revokedCount: number }>('/auth/logout-all', {
+      method: 'POST',
     });
   },
 
@@ -423,6 +429,27 @@ export const rideAssistApi = {
       items: PaymentHistoryItem[];
       pagination: { page: number; limit: number; total: number; hasMore: boolean };
     }>(`/payments/history?page=${page}&limit=${limit}`);
+  },
+
+  getPaymentOrderStatus(orderId: string) {
+    return request<{
+      id: string;
+      orderId: string;
+      paymentId: string | null;
+      amountPaise: number;
+      amountInr: number;
+      refundedAmountPaise: number;
+      currency: string;
+      status: string;
+      refundStatus: string;
+      failureReason: string | null;
+      verifiedServerSide: boolean;
+      webhookVerified: boolean;
+      planCode: string;
+      planName: string;
+      paidAt: string | null;
+      createdAt: string;
+    }>(`/payments/orders/${encodeURIComponent(orderId)}/status`);
   },
 
   listSupportTickets() {

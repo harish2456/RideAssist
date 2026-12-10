@@ -28,6 +28,7 @@ router.get('/me', requireAuth, authController.getMe);
 router.put('/profile', requireAuth, validateBody(driverProfileSchema), authController.upsertProfile);
 router.post('/fcm-token', requireAuth, validateBody(fcmTokenSchema), authController.updateFcmToken);
 router.post('/logout', requireAuth, validateBody(logoutSchema), authController.logout);
+router.post('/logout-all', requireAuth, authController.logoutAll);
 router.delete('/account', requireAuth, requireRole('driver'), authController.deleteAccount);
 router.get('/sessions', requireAuth, authController.listSessions);
 

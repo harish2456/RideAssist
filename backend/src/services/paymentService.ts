@@ -1,5 +1,5 @@
 import crypto from 'crypto';
-import { isUsingInMemoryDb, query, withTransaction } from '../config/database';
+import { isUsingInMemoryDb, query, QueryExecutor, withTransaction } from '../config/database';
 import {
   getRazorpayGateway,
   getRazorpayKeyId,
@@ -14,6 +14,56 @@ import {
   getAuthoritativeSubscription,
   revokeSubscriptionForRefundInTx,
 } from './subscriptionService';
+
+type PaymentAuditEventType =
+  | 'order_created'
+  | 'signature_failed'
+  | 'payment_captured'
+  | 'payment_failed'
+  | 'webhook_captured'
+  | 'webhook_failed'
+  | 'refund_initiated'
+  | 'refund_processed'
+  | 'refund_failed'
+  | 'dispute_created';
+
+interface PaymentAuditEntry {
+  transactionId?: string | null;
+  userId?: string | null;
+  razorpayOrderId?: string | null;
+  razorpayPaymentId?: string | null;
+  eventType: PaymentAuditEventType;
+  actorType: 'driver' | 'webhook' | 'admin' | 'system';
+  actorId?: string | null;
+  previousStatus?: string | null;
+  newStatus?: string | null;
+  amountPaise?: number | null;
+  details?: Record<string, unknown>;
+}
+
+async function recordPaymentAudit(entry: PaymentAuditEntry, executor?: QueryExecutor): Promise<void> {
+  const sql = `INSERT INTO payment_audit_logs
+      (transaction_id, user_id, razorpay_order_id, razorpay_payment_id, event_type, actor_type, actor_id, previous_status, new_status, amount_paise, details)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11::jsonb)`;
+  const params = [
+    entry.transactionId ?? null,
+    entry.userId ?? null,
+    entry.razorpayOrderId ?? null,
+    entry.razorpayPaymentId ?? null,
+    entry.eventType,
+    entry.actorType,
+    entry.actorId ?? null,
+    entry.previousStatus ?? null,
+    entry.newStatus ?? null,
+    entry.amountPaise ?? null,
+    JSON.stringify(entry.details ?? {}),
+  ];
+  if (executor) {
+    await executor.query(sql, params);
+  } else {
+    await query(sql, params, { userId: entry.userId ?? undefined, role: 'system_auth' });
+  }
+}
 
 // Per-order / per-transaction mutex to serialize concurrent payment verification, webhook & refund transitions
 const paymentLocks = new Map<string, Promise<unknown>>();
@@ -136,6 +186,44 @@ export async function createPaymentOrder(
         idempotentReplay: true,
       };
     }
+  } else {
+    // Duplicate pending-order protection: reuse a fresh pending order (< 10 min) for the same user + plan
+    const pendingCutoff = new Date(Date.now() - 10 * 60 * 1000);
+    const existingPending = await query<{
+      id: string;
+      razorpay_order_id: string;
+      amount_paise: number;
+      currency: string;
+      plan_code: string;
+      plan_name: string;
+    }>(
+      `SELECT pt.id, pt.razorpay_order_id, pt.amount_paise, pt.currency,
+              sp.code AS plan_code, sp.name AS plan_name
+       FROM payment_transactions pt
+       JOIN subscription_plans sp ON sp.id = pt.plan_id
+       WHERE pt.user_id = $1
+         AND sp.code = $2
+         AND pt.status = 'created'
+         AND pt.created_at >= $3
+       ORDER BY pt.created_at DESC
+       LIMIT 1`,
+      [userId, input.planCode, pendingCutoff],
+      { userId, role: 'system_auth' }
+    );
+    if (existingPending.rows[0]) {
+      const row = existingPending.rows[0];
+      return {
+        transactionId: row.id,
+        razorpayKeyId: getRazorpayKeyId(),
+        orderId: row.razorpay_order_id,
+        amountPaise: Number(row.amount_paise),
+        amountInr: Number(row.amount_paise) / 100,
+        currency: row.currency,
+        planCode: row.plan_code,
+        planName: row.plan_name,
+        idempotentReplay: true,
+      };
+    }
   }
 
   const planRes = await query<{
@@ -191,6 +279,19 @@ export async function createPaymentOrder(
     { userId, role: 'system_auth' }
   );
 
+  await recordPaymentAudit({
+    transactionId: txRes.rows[0].id,
+    userId,
+    razorpayOrderId: razorpayOrder.id,
+    eventType: 'order_created',
+    actorType: 'driver',
+    actorId: userId,
+    previousStatus: null,
+    newStatus: 'created',
+    amountPaise: Number(plan.price_paise),
+    details: { planCode: plan.code, receipt },
+  });
+
   logger.info('Created Razorpay order', {
     transactionId: txRes.rows[0].id,
     orderId: razorpayOrder.id,
@@ -227,15 +328,27 @@ export async function verifyAndCapturePayment(
   );
 
   if (!signatureValid) {
-    await query(
+    const failedTx = await query<{ id: string }>(
       `UPDATE payment_transactions
        SET status = CASE WHEN status IN ('created', 'authorized') THEN 'failed' ELSE status END,
            failure_reason = CASE WHEN status IN ('created', 'authorized') THEN 'Invalid Razorpay payment signature' ELSE failure_reason END,
            updated_at = NOW()
-       WHERE razorpay_order_id = $1 AND user_id = $2`,
+       WHERE razorpay_order_id = $1 AND user_id = $2
+       RETURNING id`,
       [payload.razorpayOrderId, userId],
       { userId, role: 'system_auth' }
     );
+    await recordPaymentAudit({
+      transactionId: failedTx.rows[0]?.id ?? null,
+      userId,
+      razorpayOrderId: payload.razorpayOrderId,
+      razorpayPaymentId: payload.razorpayPaymentId,
+      eventType: 'signature_failed',
+      actorType: 'driver',
+      actorId: userId,
+      newStatus: 'failed',
+      details: { reason: 'Invalid Razorpay payment signature' },
+    });
     throw new AppError('Payment signature verification failed.', 400, 'INVALID_SIGNATURE');
   }
 
@@ -390,6 +503,23 @@ export async function verifyAndCapturePayment(
         ]
       );
 
+      await recordPaymentAudit(
+        {
+          transactionId: tx.id,
+          userId,
+          razorpayOrderId: payload.razorpayOrderId,
+          razorpayPaymentId: payload.razorpayPaymentId,
+          eventType: 'payment_captured',
+          actorType: 'driver',
+          actorId: userId,
+          previousStatus: fresh.status,
+          newStatus: 'captured',
+          amountPaise: Number(tx.amount_paise),
+          details: { subscriptionId: subActivation.subscriptionId, planName: subActivation.planName },
+        },
+        client
+      );
+
       return { subscriptionId: subActivation.subscriptionId, alreadyProcessed: false };
     }, { userId, role: 'system_auth' })
   );
@@ -426,6 +556,16 @@ export async function recordPaymentFailure(userId: string, orderId: string, reas
   if (res.rows.length === 0) {
     throw new AppError('Pending payment order not found or already finalized.', 404, 'ORDER_NOT_FOUND');
   }
+  await recordPaymentAudit({
+    transactionId: res.rows[0].id,
+    userId,
+    razorpayOrderId: orderId,
+    eventType: 'payment_failed',
+    actorType: 'driver',
+    actorId: userId,
+    newStatus: 'failed',
+    details: { reason: reason.slice(0, 500) },
+  });
   return { transactionId: res.rows[0].id, status: res.rows[0].status };
 }
 
@@ -524,6 +664,22 @@ export async function initiateAdminRefund(
         [tx.id, tx.user_id, idempotencyKey ?? null, refundAmount, reason, actorAdminId ?? null]
       );
 
+      await recordPaymentAudit(
+        {
+          transactionId: tx.id,
+          userId: tx.user_id,
+          razorpayPaymentId: tx.razorpay_payment_id,
+          eventType: 'refund_initiated',
+          actorType: actorAdminId ? 'admin' : 'system',
+          actorId: actorAdminId ?? null,
+          previousStatus: tx.status,
+          newStatus: tx.status,
+          amountPaise: refundAmount,
+          details: { refundRowId: inserted.rows[0].id, reason },
+        },
+        client
+      );
+
       return {
         replay: false as const,
         refundRowId: inserted.rows[0].id,
@@ -552,6 +708,16 @@ export async function initiateAdminRefund(
         [refundRowId],
         { role: 'system_auth' }
       );
+      await recordPaymentAudit({
+        transactionId: tx.id,
+        userId: tx.user_id,
+        razorpayPaymentId: tx.razorpay_payment_id,
+        eventType: 'refund_failed',
+        actorType: actorAdminId ? 'admin' : 'system',
+        actorId: actorAdminId ?? null,
+        amountPaise: refundAmount,
+        details: { refundRowId, reason, error: err instanceof Error ? err.message : 'Gateway error' },
+      });
       throw err;
     }
 
@@ -589,6 +755,22 @@ export async function initiateAdminRefund(
       if (isFullRefund) {
         await revokeSubscriptionForRefundInTx(client, tx.user_id, tx.subscription_id, reason);
       }
+
+      await recordPaymentAudit(
+        {
+          transactionId: tx.id,
+          userId: tx.user_id,
+          razorpayPaymentId: tx.razorpay_payment_id,
+          eventType: 'refund_processed',
+          actorType: actorAdminId ? 'admin' : 'system',
+          actorId: actorAdminId ?? null,
+          previousStatus: tx.status,
+          newStatus: isFullRefund ? 'refunded' : 'partially_refunded',
+          amountPaise: refundAmount,
+          details: { refundId: refund.id, totalRefundedPaise: totalRefunded, isFullRefund, reason },
+        },
+        client
+      );
 
       if (actorAdminId) {
         await client.query(
@@ -655,6 +837,15 @@ export async function handleRazorpayWebhook(
           id?: string;
           payment_id?: string;
           amount?: number;
+          status?: string;
+        };
+      };
+      dispute?: {
+        entity?: {
+          id?: string;
+          payment_id?: string;
+          amount?: number;
+          reason_code?: string;
           status?: string;
         };
       };
@@ -742,6 +933,21 @@ export async function handleRazorpayWebhook(
                  WHERE id = $3 AND status IN ('created', 'authorized', 'failed')`,
                 [paymentEntity.id, activated.subscriptionId, tx.id]
               );
+              await recordPaymentAudit(
+                {
+                  transactionId: tx.id,
+                  userId: tx.user_id,
+                  razorpayOrderId: paymentEntity.order_id,
+                  razorpayPaymentId: paymentEntity.id,
+                  eventType: 'webhook_captured',
+                  actorType: 'webhook',
+                  previousStatus: tx.status,
+                  newStatus: 'captured',
+                  amountPaise: Number(tx.amount_paise),
+                  details: { eventId, subscriptionId: activated.subscriptionId },
+                },
+                client
+              );
             } else {
               await client.query(
                 'UPDATE payment_transactions SET webhook_verified = TRUE, updated_at = NOW() WHERE id = $1',
@@ -750,14 +956,55 @@ export async function handleRazorpayWebhook(
             }
           }
         } else if (eventType === 'payment.failed' && paymentEntity?.order_id) {
-          await client.query(
+          const failedWh = await client.query<{ id: string; user_id: string }>(
             `UPDATE payment_transactions
              SET status = 'failed',
                  webhook_verified = TRUE,
                  failure_reason = COALESCE($1, 'Payment failed via Razorpay webhook'),
                  updated_at = NOW()
-             WHERE razorpay_order_id = $2 AND status IN ('created', 'authorized')`,
+             WHERE razorpay_order_id = $2 AND status IN ('created', 'authorized')
+             RETURNING id, user_id`,
             [paymentEntity.error_description ?? null, paymentEntity.order_id]
+          );
+          if (failedWh.rows[0]) {
+            await recordPaymentAudit(
+              {
+                transactionId: failedWh.rows[0].id,
+                userId: failedWh.rows[0].user_id,
+                razorpayOrderId: paymentEntity.order_id,
+                razorpayPaymentId: paymentEntity.id ?? null,
+                eventType: 'webhook_failed',
+                actorType: 'webhook',
+                newStatus: 'failed',
+                details: { eventId, reason: paymentEntity.error_description ?? 'Payment failed via webhook' },
+              },
+              client
+            );
+          }
+        } else if (eventType === 'payment.dispute.created' && parsed.payload?.dispute?.entity?.payment_id) {
+          const dispute = parsed.payload.dispute.entity;
+          const txRes = await client.query<{ id: string; user_id: string; status: string }>(
+            `SELECT id, user_id, status FROM payment_transactions WHERE razorpay_payment_id = $1 LIMIT 1`,
+            [dispute.payment_id]
+          );
+          await recordPaymentAudit(
+            {
+              transactionId: txRes.rows[0]?.id ?? null,
+              userId: txRes.rows[0]?.user_id ?? null,
+              razorpayPaymentId: dispute.payment_id,
+              eventType: 'dispute_created',
+              actorType: 'webhook',
+              previousStatus: txRes.rows[0]?.status ?? null,
+              newStatus: txRes.rows[0]?.status ?? null,
+              amountPaise: dispute.amount !== undefined ? Number(dispute.amount) : null,
+              details: {
+                eventId,
+                disputeId: dispute.id ?? null,
+                reasonCode: dispute.reason_code ?? null,
+                disputeStatus: dispute.status ?? null,
+              },
+            },
+            client
           );
         } else if (
           (eventType === 'refund.created' || eventType === 'refund.processed' || eventType === 'refund.failed') &&
@@ -850,6 +1097,25 @@ export async function handleRazorpayWebhook(
                 `Full refund processed (${refundEntity.id ?? 'webhook'})`
               );
             }
+
+            await recordPaymentAudit(
+              {
+                transactionId: tx.id,
+                userId: tx.user_id,
+                razorpayPaymentId: refundEntity.payment_id,
+                eventType:
+                  eventType === 'refund.processed'
+                    ? 'refund_processed'
+                    : eventType === 'refund.failed'
+                      ? 'refund_failed'
+                      : 'refund_initiated',
+                actorType: 'webhook',
+                newStatus: nextStatus ?? 'captured',
+                amountPaise: Math.max(0, refundAmt),
+                details: { eventId, refundId, cumulativeRefundedPaise: nextRefunded, isFullRefund },
+              },
+              client
+            );
           }
         }
 
@@ -935,5 +1201,62 @@ export async function getDriverPaymentHistory(userId: string, page = 1, limit = 
       total,
       hasMore: offset + res.rows.length < total,
     },
+  };
+}
+
+export async function getPaymentOrderStatus(userId: string, orderId: string) {
+  if (!orderId) {
+    throw new AppError('Order ID is required.', 400, 'INVALID_ORDER_ID');
+  }
+  const res = await query<{
+    id: string;
+    razorpay_order_id: string;
+    razorpay_payment_id: string | null;
+    amount_paise: number;
+    refunded_amount_paise: number;
+    currency: string;
+    status: string;
+    refund_status: string;
+    failure_reason: string | null;
+    verified_server_side: boolean;
+    webhook_verified: boolean;
+    paid_at: Date | null;
+    created_at: Date;
+    plan_code: string;
+    plan_name: string;
+  }>(
+    `SELECT pt.id, pt.razorpay_order_id, pt.razorpay_payment_id, pt.amount_paise, pt.refunded_amount_paise,
+            pt.currency, pt.status, pt.refund_status, pt.failure_reason,
+            pt.verified_server_side, pt.webhook_verified, pt.paid_at, pt.created_at,
+            sp.code AS plan_code, sp.name AS plan_name
+     FROM payment_transactions pt
+     JOIN subscription_plans sp ON sp.id = pt.plan_id
+     WHERE pt.razorpay_order_id = $1 AND pt.user_id = $2
+     LIMIT 1`,
+    [orderId, userId]
+  );
+
+  const row = res.rows[0];
+  if (!row) {
+    throw new AppError('Payment order not found for this account.', 404, 'ORDER_NOT_FOUND');
+  }
+
+  return {
+    id: row.id,
+    orderId: row.razorpay_order_id,
+    paymentId: row.razorpay_payment_id,
+    amountPaise: Number(row.amount_paise),
+    amountInr: Number(row.amount_paise) / 100,
+    refundedAmountPaise: Number(row.refunded_amount_paise),
+    currency: row.currency,
+    status: row.status,
+    refundStatus: row.refund_status,
+    failureReason: row.failure_reason,
+    verifiedServerSide: row.verified_server_side,
+    webhookVerified: row.webhook_verified,
+    planCode: row.plan_code,
+    planName: row.plan_name,
+    paidAt: row.paid_at ? new Date(row.paid_at).toISOString() : null,
+    createdAt: new Date(row.created_at).toISOString(),
   };
 }

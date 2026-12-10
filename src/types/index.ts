@@ -276,6 +276,13 @@ export interface SupportTicket {
   createdAt: string;
 }
 
+export type AssistantOperationalState =
+  | 'active'
+  | 'listener_reconnecting'
+  | 'permission_required'
+  | 'entitlement_expired'
+  | 'off';
+
 export interface AndroidPermissionStatus {
   overlayPermissionGranted: boolean;
   notificationListenerGranted: boolean;
@@ -284,5 +291,6 @@ export interface AndroidPermissionStatus {
   locationPermissionGranted?: boolean;
   floatingServiceRunning: boolean;
   assistantServiceActive?: boolean;
+  operationalState?: AssistantOperationalState;
   entitlementValid: boolean;
 }

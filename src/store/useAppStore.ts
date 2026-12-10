@@ -297,6 +297,7 @@ interface AppStoreState {
     subscription: UserSubscription;
   }) => Promise<void>;
   refreshAll: () => Promise<void>;
+  recoverPendingPaymentIfAny: () => Promise<{ recovered: boolean; orderId?: string }>;
   refreshSubscription: () => Promise<UserSubscription | null>;
   refreshPermissions: () => Promise<AndroidPermissionStatus>;
   loadPlans: () => Promise<void>;
@@ -571,6 +572,31 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     set({ supportTickets: tickets });
   },
 
+  recoverPendingPaymentIfAny: async () => {
+    if (!hasAuthToken() || !RideAssistNative.isAvailable()) {
+      return { recovered: false };
+    }
+    const pending = await RideAssistNative.consumePendingPaymentResult();
+    if (!pending || !pending.razorpayOrderId || !pending.razorpayPaymentId || !pending.razorpaySignature) {
+      return { recovered: false };
+    }
+    try {
+      await rideAssistApi.verifyPayment({
+        razorpayOrderId: pending.razorpayOrderId,
+        razorpayPaymentId: pending.razorpayPaymentId,
+        razorpaySignature: pending.razorpaySignature,
+      });
+      await RideAssistNative.clearPendingPaymentResult().catch(() => undefined);
+      return { recovered: true, orderId: pending.razorpayOrderId };
+    } catch (err) {
+      // Clear persisted SDK payload ONLY on definitive permanent 4xx rejection; keep it across transient network/5xx errors
+      if (err instanceof ApiError && [400, 404, 409].includes(err.status)) {
+        await RideAssistNative.clearPendingPaymentResult().catch(() => undefined);
+      }
+      return { recovered: false, orderId: pending.razorpayOrderId };
+    }
+  },
+
   refreshAll: async () => {
     if (!hasAuthToken()) {
       set({ isAuthenticated: false, user: null, subscription: null });
@@ -578,6 +604,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
     set({ loadingData: true, dataError: null });
     try {
+      // Recover any completed Razorpay SDK checkout that survived Android process death during UPI handoff
+      await get().recoverPendingPaymentIfAny().catch(() => undefined);
+
       const [me, sub, prefs, plats, perms, vehicles, subHist] = await Promise.all([
         rideAssistApi.getMe(),
         rideAssistApi.getCurrentSubscription(),

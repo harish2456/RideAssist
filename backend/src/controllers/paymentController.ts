@@ -53,3 +53,13 @@ export async function getPaymentHistory(req: Request, res: Response, next: NextF
     next(err);
   }
 }
+
+export async function getOrderStatus(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const orderId = String(req.params.orderId ?? '').trim();
+    const data = await paymentService.getPaymentOrderStatus(req.user!.id, orderId);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}

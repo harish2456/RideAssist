@@ -47,16 +47,31 @@ export const HomeDashboardScreen: React.FC = () => {
   const liveSeconds = useCountdown(subscription?.remainingSeconds ?? 0);
   const [stopping, setStopping] = useState(false);
   const [floatingBusy, setFloatingBusy] = useState(false);
+  const [reconnectingListener, setReconnectingListener] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
   const [floatingError, setFloatingError] = useState<string | null>(null);
 
   // Reflect actual Android native service state when running on Android hardware/emulator
+  const isListenerDisconnected =
+    RideAssistNative.isAvailable() &&
+    androidPermissions.notificationListenerGranted &&
+    androidPermissions.notificationListenerConnected === false;
   const isAssistantActive = RideAssistNative.isAvailable()
     ? Boolean(androidPermissions.assistantServiceActive)
     : preferences.assistantActive;
   const isFloatingRunning = RideAssistNative.isAvailable()
     ? Boolean(androidPermissions.floatingServiceRunning)
     : Boolean(preferences.floatingOverlayEnabled);
+
+  const handleReconnectListener = async () => {
+    setReconnectingListener(true);
+    try {
+      await RideAssistNative.requestNotificationListenerRebind();
+      await refreshPermissions();
+    } finally {
+      setReconnectingListener(false);
+    }
+  };
 
   const handleFloatingToggle = async (next: boolean) => {
     setFloatingError(null);
@@ -153,8 +168,20 @@ export const HomeDashboardScreen: React.FC = () => {
 
           <View style={styles.headerStatusRow}>
             <Badge
-              label={isAssistantActive ? 'MONITORING ACTIVE' : 'MONITORING OFF'}
-              tone={isAssistantActive ? 'success' : 'neutral'}
+              label={
+                isAssistantActive
+                  ? 'MONITORING ACTIVE'
+                  : androidPermissions.operationalState === 'listener_reconnecting'
+                    ? 'LISTENER RECONNECTING'
+                    : 'MONITORING OFF'
+              }
+              tone={
+                isAssistantActive
+                  ? 'success'
+                  : androidPermissions.operationalState === 'listener_reconnecting'
+                    ? 'warning'
+                    : 'neutral'
+              }
             />
             <Text style={[typography.micro, { color: '#CBD5E1' }]}>
               {enabledPlatformsCount} ride app{enabledPlatformsCount === 1 ? '' : 's'} enabled
@@ -164,15 +191,30 @@ export const HomeDashboardScreen: React.FC = () => {
 
         {dataError ? <ErrorState message={dataError} onRetry={refreshAll} /> : null}
 
-        {RideAssistNative.isAvailable() &&
-        isAssistantActive &&
-        androidPermissions.notificationListenerGranted &&
-        androidPermissions.notificationListenerConnected === false ? (
-          <InfoBanner
-            tone="warning"
-            title="Notification Listener Disconnected"
-            description="Android has not bound RideAssist's notification listener. Toggle RideAssist in Notification Access settings to restore live ride alerts."
-          />
+        {isListenerDisconnected ? (
+          <Card style={{ borderColor: palette.warning, borderWidth: 1.5, gap: spacing.sm }}>
+            <InfoBanner
+              tone="warning"
+              title="Notification Listener Not Connected"
+              description="Notification Access is enabled, but Android has not bound RideAssist's notification listener yet. Assistant stays paused until Android reconnects the listener."
+            />
+            <View style={styles.floatingBtnRow}>
+              <PrimaryButton
+                label="Reconnect Listener"
+                variant="outline"
+                icon="bell"
+                loading={reconnectingListener}
+                onPress={() => void handleReconnectListener()}
+                style={{ flex: 1, paddingVertical: 10 }}
+              />
+              <TouchableOpacity
+                onPress={() => void RideAssistNative.openNotificationListenerSettings()}
+                style={[styles.editChip, { borderColor: palette.border, paddingVertical: 10 }]}
+              >
+                <Text style={[typography.micro, { color: palette.primary }]}>Settings</Text>
+              </TouchableOpacity>
+            </View>
+          </Card>
         ) : null}
 
         {/* 2 & 3. Prominent Floating-Style ASSISTANT ACTIVE Button & Native Service Status */}

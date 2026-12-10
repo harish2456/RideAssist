@@ -92,6 +92,16 @@ export async function logout(req: Request, res: Response, next: NextFunction): P
   }
 }
 
+export async function logoutAll(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await authService.logoutAllSessions(req.user!.id);
+    clearAdminRefreshCookie(res);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function adminLogin(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const body = req.body as AdminLoginInput;

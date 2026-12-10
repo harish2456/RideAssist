@@ -51,6 +51,7 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
 
   const [savingOnly, setSavingOnly] = useState(false);
   const [activating, setActivating] = useState(false);
+  const [reconnectingListener, setReconnectingListener] = useState(false);
   const [locatingField, setLocatingField] = useState<'from' | 'to' | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
@@ -210,11 +211,29 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
       {RideAssistNative.isAvailable() &&
       androidPermissions.notificationListenerGranted &&
       androidPermissions.notificationListenerConnected === false ? (
-        <InfoBanner
-          tone="warning"
-          title="Notification listener is reconnecting"
-          description="Notification Access is granted, but Android has not bound the listener service yet. If alerts do not appear, toggle RideAssist OFF and ON inside Android Notification Access settings."
-        />
+        <Card style={{ borderColor: palette.warning, borderWidth: 1.5, gap: spacing.sm }}>
+          <InfoBanner
+            tone="warning"
+            title="Notification listener is reconnecting"
+            description="Notification Access is granted, but Android has not bound the listener service yet. Tap Reconnect Listener or toggle RideAssist OFF and ON inside Android Notification Access settings."
+          />
+          <PrimaryButton
+            label="Reconnect Notification Listener"
+            variant="outline"
+            icon="bell"
+            loading={reconnectingListener}
+            onPress={async () => {
+              setReconnectingListener(true);
+              try {
+                await RideAssistNative.requestNotificationListenerRebind();
+                await refreshPermissions();
+              } finally {
+                setReconnectingListener(false);
+              }
+            }}
+            style={{ paddingVertical: 10 }}
+          />
+        </Card>
       ) : null}
 
       {/* Live Rule Hero Card */}

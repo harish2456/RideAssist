@@ -1,5 +1,6 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { SUPPORTED_PLATFORM_CATALOG, UI_PREF_KEYS } from '../src/constants/config';
+import { RideAssistNative } from '../src/android/RideAssistNative';
 import {
   evaluateRouteMatch,
   extractRouteLocations,
@@ -12,7 +13,7 @@ import {
   toPaise,
 } from '../src/utils/fareFilter';
 import { SecureTokenVault } from '../src/storage/secureVault';
-import { rideAssistApi } from '../src/services/api';
+import { ApiError, rideAssistApi, setAuthTokens } from '../src/services/api';
 import { useAppStore } from '../src/store/useAppStore';
 import { DriverVehicle, RidePreferences, UserSubscription } from '../src/types';
 
@@ -444,5 +445,66 @@ describe('RideAssist Mobile Unit & P0 Store Verification', () => {
     expect(deleteSpy).toHaveBeenCalledTimes(1);
     expect(useAppStore.getState().isAuthenticated).toBe(false);
     expect(useAppStore.getState().user).toBeNull();
+  });
+
+  it('Phase 2: Recovers pending Razorpay payment across process death, preserves on network error, and clears on permanent 4xx', async () => {
+    await setAuthTokens('jwt_access_phase2', 'jwt_refresh_phase2');
+    jest.spyOn(RideAssistNative, 'isAvailable').mockReturnValue(true);
+    const pendingPayload = {
+      razorpayOrderId: 'order_p2_recover_1',
+      razorpayPaymentId: 'pay_p2_recover_1',
+      razorpaySignature: 'sig_p2_recover_1',
+    };
+    jest.spyOn(RideAssistNative, 'consumePendingPaymentResult').mockResolvedValue(pendingPayload);
+    const clearSpy = jest.spyOn(RideAssistNative, 'clearPendingPaymentResult').mockResolvedValue(true);
+
+    // 1. Transient network error preserves pending payment for later retry
+    const verifySpy = jest
+      .spyOn(rideAssistApi, 'verifyPayment')
+      .mockRejectedValueOnce(new ApiError('Offline', 0, 'NETWORK_ERROR'));
+    const netRes = await useAppStore.getState().recoverPendingPaymentIfAny();
+    expect(netRes).toEqual({ recovered: false, orderId: 'order_p2_recover_1' });
+    expect(clearSpy).not.toHaveBeenCalled();
+
+    // 2. Permanent 400 rejection clears invalid pending payload
+    verifySpy.mockRejectedValueOnce(new ApiError('Invalid signature', 400, 'INVALID_SIGNATURE'));
+    const permRes = await useAppStore.getState().recoverPendingPaymentIfAny();
+    expect(permRes).toEqual({ recovered: false, orderId: 'order_p2_recover_1' });
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+
+    // 3. Verified server capture recovers and clears pending payload
+    clearSpy.mockClear();
+    verifySpy.mockResolvedValueOnce({
+      verified: true,
+      alreadyProcessed: false,
+      transactionId: 'tx_1',
+      subscriptionId: 'sub_1',
+      razorpayOrderId: pendingPayload.razorpayOrderId,
+      razorpayPaymentId: pendingPayload.razorpayPaymentId,
+      amountInr: 199,
+      subscription: mockSubscription,
+    });
+    const okRes = await useAppStore.getState().recoverPendingPaymentIfAny();
+    expect(okRes).toEqual({ recovered: true, orderId: 'order_p2_recover_1' });
+    expect(clearSpy).toHaveBeenCalledTimes(1);
+    await setAuthTokens(null, null);
+  });
+
+  it('Phase 2: Never reports Assistant Active when Android listener is granted but disconnected', async () => {
+    jest.spyOn(RideAssistNative, 'isAvailable').mockReturnValue(true);
+    jest.spyOn(RideAssistNative, 'getPermissionStatus').mockResolvedValue({
+      overlayPermissionGranted: true,
+      notificationListenerGranted: true,
+      notificationListenerConnected: false,
+      postNotificationsGranted: true,
+      floatingServiceRunning: false,
+      assistantServiceActive: false,
+      operationalState: 'listener_reconnecting',
+      entitlementValid: true,
+    });
+
+    const perms = await useAppStore.getState().refreshPermissions();
+    expect(perms.operationalState).toBe('listener_reconnecting');
+    expect(useAppStore.getState().preferences.assistantActive).toBe(false);
   });
 });

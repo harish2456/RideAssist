@@ -13,7 +13,7 @@ import {
 import { useTheme } from '../../context/ThemeContext';
 import { useAppStore } from '../../store/useAppStore';
 import { RideAssistNative } from '../../android/RideAssistNative';
-import { rideAssistApi } from '../../services/api';
+import { rideAssistApi, ApiError } from '../../services/api';
 import { RazorpaySdkPaymentResult } from '../../types';
 import { spacing, typography } from '../../theme/theme';
 
@@ -27,15 +27,18 @@ export const RazorpayCheckoutScreen: React.FC<Props> = ({ navigation, route }) =
   const loadPaymentHistory = useAppStore((s) => s.loadPaymentHistory);
 
   const [processing, setProcessing] = useState(false);
+  const [pendingSdkResult, setPendingSdkResult] = useState<RazorpaySdkPaymentResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const verifyWithBackend = async (sdkResult: RazorpaySdkPaymentResult) => {
+    setError(null);
     const verified = await rideAssistApi.verifyPayment({
       razorpayOrderId: sdkResult.razorpayOrderId || order.orderId,
       razorpayPaymentId: sdkResult.razorpayPaymentId,
       razorpaySignature: sdkResult.razorpaySignature,
     });
 
+    setPendingSdkResult(null);
     await RideAssistNative.clearPendingPaymentResult().catch(() => undefined);
 
     // Best-effort refresh isolated from payment verification so captured payments NEVER route to failure
@@ -55,12 +58,17 @@ export const RazorpayCheckoutScreen: React.FC<Props> = ({ navigation, route }) =
     async function recoverPending() {
       const pending = await RideAssistNative.consumePendingPaymentResult();
       if (!active || !pending || pending.razorpayOrderId !== order.orderId) return;
+      setPendingSdkResult(pending);
       setProcessing(true);
       try {
         await verifyWithBackend(pending);
       } catch (err) {
         if (active) {
-          setError(err instanceof Error ? err.message : 'Unable to verify recovered payment.');
+          setError(
+            err instanceof Error
+              ? err.message
+              : 'Payment completed in Razorpay, but server verification is still pending. Tap Retry Verification.'
+          );
         }
       } finally {
         if (active) setProcessing(false);
@@ -73,11 +81,41 @@ export const RazorpayCheckoutScreen: React.FC<Props> = ({ navigation, route }) =
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [order.orderId]);
 
-  const handlePayNow = async () => {
+  const handleRetryVerification = async () => {
+    if (!pendingSdkResult) return;
     setProcessing(true);
     setError(null);
     try {
-      const sdkResult = await RideAssistNative.openRazorpayCheckout({
+      await verifyWithBackend(pendingSdkResult);
+    } catch (err) {
+      if (err instanceof ApiError && [400, 404, 409].includes(err.status)) {
+        await RideAssistNative.clearPendingPaymentResult().catch(() => undefined);
+        setPendingSdkResult(null);
+        navigation.replace('PaymentFailure', {
+          planCode: order.planCode,
+          orderId: order.orderId,
+          reason: err.message,
+        });
+        return;
+      }
+      setError(
+        err instanceof Error
+          ? err.message
+          : 'Still unable to reach RideAssist server. Please retry once your connection stabilizes.'
+      );
+    } finally {
+      setProcessing(false);
+    }
+  };
+
+  const handlePayNow = async () => {
+    setProcessing(true);
+    setError(null);
+
+    // Step 1: Launch Official Razorpay Android SDK (isolated from backend verification errors)
+    let sdkResult: RazorpaySdkPaymentResult;
+    try {
+      sdkResult = await RideAssistNative.openRazorpayCheckout({
         keyId: order.razorpayKeyId,
         orderId: order.orderId,
         amountPaise: order.amountPaise,
@@ -87,8 +125,8 @@ export const RazorpayCheckoutScreen: React.FC<Props> = ({ navigation, route }) =
         driverPhone: user?.phoneNumber ?? '',
         driverEmail: user?.email ?? '',
       });
-      await verifyWithBackend(sdkResult);
     } catch (err) {
+      setProcessing(false);
       const reason = err instanceof Error ? err.message : 'Payment cancelled or failed.';
       await rideAssistApi.recordPaymentFailure(order.orderId, reason).catch(() => undefined);
       navigation.replace('PaymentFailure', {
@@ -96,6 +134,27 @@ export const RazorpayCheckoutScreen: React.FC<Props> = ({ navigation, route }) =
         orderId: order.orderId,
         reason,
       });
+      return;
+    }
+
+    // Step 2: Verify signed payment payload with backend (never mark a completed SDK payment as failed on network hiccup!)
+    setPendingSdkResult(sdkResult);
+    try {
+      await verifyWithBackend(sdkResult);
+    } catch (err) {
+      if (err instanceof ApiError && [400, 404, 409].includes(err.status)) {
+        await RideAssistNative.clearPendingPaymentResult().catch(() => undefined);
+        setPendingSdkResult(null);
+        navigation.replace('PaymentFailure', {
+          planCode: order.planCode,
+          orderId: order.orderId,
+          reason: err.message,
+        });
+        return;
+      }
+      setError(
+        'Your payment was authorized by Razorpay, but network verification could not finish yet. Do NOT pay again — tap Retry Verification below or reopen the app once online.'
+      );
     } finally {
       setProcessing(false);
     }
@@ -111,8 +170,14 @@ export const RazorpayCheckoutScreen: React.FC<Props> = ({ navigation, route }) =
 
       <Card darkNavy style={{ gap: spacing.sm }}>
         <Badge
-          label={order.razorpayKeyId.startsWith('rzp_test_') ? 'RAZORPAY TEST MODE' : 'SECURE CHECKOUT'}
-          tone={order.razorpayKeyId.startsWith('rzp_test_') ? 'warning' : 'success'}
+          label={
+            pendingSdkResult
+              ? 'VERIFICATION PENDING'
+              : order.razorpayKeyId.startsWith('rzp_test_')
+                ? 'RAZORPAY TEST MODE'
+                : 'SECURE CHECKOUT'
+          }
+          tone={pendingSdkResult || order.razorpayKeyId.startsWith('rzp_test_') ? 'warning' : 'success'}
         />
         <Text style={[typography.h2, { color: '#FFFFFF', marginTop: 4 }]}>{order.planName}</Text>
         <Text style={styles.amount}>₹{order.amountInr.toLocaleString('en-IN')}</Text>
@@ -128,15 +193,25 @@ export const RazorpayCheckoutScreen: React.FC<Props> = ({ navigation, route }) =
         </Text>
       </Card>
 
-      {error ? <InfoBanner title="Verification Error" description={error} tone="warning" /> : null}
+      {error ? <InfoBanner title="Pending Server Verification" description={error} tone="warning" /> : null}
 
-      <PrimaryButton
-        label={`Pay ₹${order.amountInr.toLocaleString('en-IN')} with Razorpay`}
-        variant="success"
-        icon="credit-card"
-        loading={processing}
-        onPress={handlePayNow}
-      />
+      {pendingSdkResult ? (
+        <PrimaryButton
+          label="Retry Server Verification"
+          variant="primary"
+          icon="check-circle"
+          loading={processing}
+          onPress={handleRetryVerification}
+        />
+      ) : (
+        <PrimaryButton
+          label={`Pay ₹${order.amountInr.toLocaleString('en-IN')} with Razorpay`}
+          variant="success"
+          icon="credit-card"
+          loading={processing}
+          onPress={handlePayNow}
+        />
+      )}
     </ScreenContainer>
   );
 };

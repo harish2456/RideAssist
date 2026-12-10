@@ -1,9 +1,13 @@
 package com.rideassist.app
 
 import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
 import android.content.Intent
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.service.notification.NotificationListenerService
 import android.service.notification.StatusBarNotification
 import com.facebook.react.bridge.Arguments
@@ -29,6 +33,34 @@ class RideNotificationListenerService : NotificationListenerService() {
 
         @Volatile
         private var activeListener: RideNotificationListenerService? = null
+
+        @Volatile
+        private var lastRebindRequestElapsedMs: Long = 0L
+
+        private const val REBIND_THROTTLE_MS = 10_000L
+
+        /**
+         * Requests Android's NotificationManagerService (API 24+ official framework API) to rebind
+         * RideNotificationListenerService when notification access is granted but unbound
+         * (e.g., after APK upgrade or OS background reclaim on Xiaomi HyperOS / Android 16).
+         * Never bypasses Android restrictions; throttled to avoid binder churn.
+         */
+        fun requestRebindSafely(context: Context, force: Boolean = false): Boolean {
+            if (isListenerConnected) return true
+            if (Build.VERSION.SDK_INT < Build.VERSION_CODES.N) return false
+            val nowElapsed = SystemClock.elapsedRealtime()
+            if (!force && lastRebindRequestElapsedMs > 0L && (nowElapsed - lastRebindRequestElapsedMs) < REBIND_THROTTLE_MS) {
+                return false
+            }
+            return try {
+                lastRebindRequestElapsedMs = nowElapsed
+                val component = ComponentName(context.applicationContext, RideNotificationListenerService::class.java)
+                requestRebind(component)
+                true
+            } catch (_: Exception) {
+                false
+            }
+        }
 
         /**
          * Immediately cancels all pending delayed alert runnables (called when assistant turns OFF,
@@ -58,15 +90,28 @@ class RideNotificationListenerService : NotificationListenerService() {
         super.onListenerConnected()
         activeListener = this
         isListenerConnected = true
+        emitListenerConnectionState(true)
     }
 
     override fun onListenerDisconnected() {
         isListenerConnected = false
         cancelPendingAlertsInternal()
+        emitListenerConnectionState(false)
         if (activeListener === this) {
             activeListener = null
         }
         super.onListenerDisconnected()
+    }
+
+    private fun emitListenerConnectionState(connected: Boolean) {
+        try {
+            val map = Arguments.createMap().apply {
+                putBoolean("connected", connected)
+            }
+            RideAssistEventBus.emit("RideAssistListenerStateChanged", map)
+        } catch (_: Exception) {
+            // React context may not be attached in background
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {

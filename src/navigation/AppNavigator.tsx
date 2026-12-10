@@ -104,12 +104,17 @@ export const AppNavigator: React.FC = () => {
       }
     });
 
+    const unsubListenerState = RideAssistNative.subscribeToListenerState(() => {
+      void refreshPermissions();
+    });
+
     return () => {
       appStateSub.remove();
       unsubNotif();
       unsubToggle();
       unsubOverlayState();
       unsubFare();
+      unsubListenerState();
     };
   }, [
     ingestRideNotification,

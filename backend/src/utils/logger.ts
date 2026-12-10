@@ -16,19 +16,34 @@ const SENSITIVE_KEYS = new Set([
   'razorpay_signature',
   'razorpay_key_secret',
   'razorpay_webhook_secret',
+  'signature',
+  'phone',
+  'phonenumber',
+  'phone_number',
+  'email',
+  'ipaddress',
+  'ip_address',
+  'cookie',
+  'apikey',
+  'api_key',
+  'authkey',
+  'x-api-key',
+  'redis_url',
+  'database_url',
+  'entitlement_signing_private_key',
 ]);
 
-function redact(input: unknown): unknown {
+export function redactSensitiveMeta(input: unknown): unknown {
   if (input === null || input === undefined) return input;
   if (typeof input !== 'object') return input;
-  if (Array.isArray(input)) return input.map(redact);
+  if (Array.isArray(input)) return input.map(redactSensitiveMeta);
 
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(input as Record<string, unknown>)) {
     if (SENSITIVE_KEYS.has(key.toLowerCase())) {
       out[key] = '[REDACTED]';
     } else if (typeof value === 'object' && value !== null) {
-      out[key] = redact(value);
+      out[key] = redactSensitiveMeta(value);
     } else {
       out[key] = value;
     }
@@ -43,7 +58,7 @@ export const logger = {
         level: 'info',
         ts: new Date().toISOString(),
         message,
-        ...(meta ? { meta: redact(meta) } : {}),
+        ...(meta ? { meta: redactSensitiveMeta(meta) } : {}),
       })
     );
   },
@@ -53,7 +68,7 @@ export const logger = {
         level: 'warn',
         ts: new Date().toISOString(),
         message,
-        ...(meta ? { meta: redact(meta) } : {}),
+        ...(meta ? { meta: redactSensitiveMeta(meta) } : {}),
       })
     );
   },
@@ -63,7 +78,7 @@ export const logger = {
         level: 'error',
         ts: new Date().toISOString(),
         message,
-        ...(meta ? { meta: redact(meta) } : {}),
+        ...(meta ? { meta: redactSensitiveMeta(meta) } : {}),
       })
     );
   },
