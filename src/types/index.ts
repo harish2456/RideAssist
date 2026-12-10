@@ -112,13 +112,35 @@ export interface SubscriptionHistoryItem {
   createdAt: string;
 }
 
+export type OpportunityClassification =
+  | 'STRONG_MATCH'
+  | 'GOOD_MATCH'
+  | 'LOW_MATCH'
+  | 'REJECTED'
+  | 'NEEDS_REVIEW'
+  | 'INCOMPLETE_DATA'
+  | 'DUPLICATE';
+
+export interface ScoringWeights {
+  fareWeight: number;
+  routeWeight: number;
+  confidenceWeight: number;
+  detailWeight: number;
+}
+
 export interface RidePreferences {
   minimumFareInr: number;
+  maximumFareInr?: number | null;
   fareComparisonMethod: FareComparisonMethod;
   notificationDelaySeconds: number;
   locationFilterEnabled: boolean;
   fromLocation: string | null;
   toLocation: string | null;
+  minimumFarePerKmInr?: number | null;
+  maxDistanceKm?: number | null;
+  maxDurationMin?: number | null;
+  minimumOpportunityScore?: number;
+  scoringWeights?: ScoringWeights;
   filterConfigured: boolean;
   assistantActive: boolean;
   floatingOverlayEnabled: boolean;
@@ -149,6 +171,7 @@ export interface SupportedPlatform {
 export interface RideOpportunityEvent {
   accepted?: boolean;
   duplicate?: boolean;
+  opportunityId?: string;
   notificationId?: string;
   activityId?: string;
   platformSlug?: string | null;
@@ -156,12 +179,26 @@ export interface RideOpportunityEvent {
   packageName?: string;
   notificationFormatVerified?: boolean;
   detectedFareInr: number;
+  detectedFarePaise?: number;
   currency?: string;
   appliedMinimumFareInr: number;
   appliedComparisonMethod?: FareComparisonMethod;
   routeMatchStatus?: RouteMatchStatus;
   parsingStatus?: string;
   extractionConfidence?: number;
+  score?: number;
+  classification?: OpportunityClassification;
+  algorithmVersion?: string;
+  recommendation?: string;
+  explanation?: {
+    fareScore?: number;
+    routeScore?: number;
+    confidenceScore?: number;
+    detailScore?: number;
+    recommendation?: string;
+    reasons?: string[];
+    missingFields?: string[];
+  };
   isEligible: boolean;
   shouldAlertDriver?: boolean;
   pickupInfo?: string | null;
@@ -170,7 +207,73 @@ export interface RideOpportunityEvent {
   rawBody?: string | null;
   estimatedDistanceKm?: number | null;
   estimatedDurationMin?: number | null;
+  farePerKmInr?: number | null;
+  dedupeKey?: string;
   receivedAt: string;
+}
+
+export interface RideOpportunityItem {
+  id: string;
+  activityId: string | null;
+  platformSlug: string;
+  platformName: string;
+  detectedFarePaise: number;
+  detectedFareInr: number;
+  currency: string;
+  pickupLocation: string | null;
+  destinationLocation: string | null;
+  distanceKm: number | null;
+  durationMin: number | null;
+  farePerKmInr: number | null;
+  extractionConfidence: number;
+  parsingStatus: string;
+  routeMatchStatus: RouteMatchStatus;
+  score: number;
+  classification: OpportunityClassification;
+  isEligible: boolean;
+  processingStatus: string;
+  algorithmVersion: string;
+  explanation: {
+    fareScore?: number;
+    routeScore?: number;
+    confidenceScore?: number;
+    detailScore?: number;
+    recommendation?: string;
+    reasons?: string[];
+    missingFields?: string[];
+  };
+  notificationTimestamp: string;
+  detectedAt: string;
+}
+
+export interface OpportunityAnalytics {
+  algorithmVersion: string;
+  totalDetected: number;
+  eligibleCount: number;
+  rejectedCount: number;
+  strongMatches: number;
+  goodMatches: number;
+  lowMatches: number;
+  needsReviewCount: number;
+  incompleteDataCount: number;
+  averageFareInr: number;
+  averageScore: number;
+  scoreDistribution: {
+    '0_39': number;
+    '40_59': number;
+    '60_79': number;
+    '80_100': number;
+  };
+  byPlatform: Array<{
+    platformSlug: string;
+    platformName: string;
+    total: number;
+    eligible: number;
+    strongMatches: number;
+    averageFareInr: number;
+    averageScore: number;
+  }>;
+  outcomeDisclaimer: string;
 }
 
 export interface RideActivityItem {

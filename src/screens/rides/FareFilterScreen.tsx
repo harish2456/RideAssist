@@ -41,6 +41,9 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
   const confirmAndActivateAssistant = useAppStore((s) => s.confirmAndActivateAssistant);
 
   const [amountInput, setAmountInput] = useState<string>(String(preferences.minimumFareInr));
+  const [maxFareInput, setMaxFareInput] = useState<string>(
+    preferences.maximumFareInr ? String(preferences.maximumFareInr) : ''
+  );
   const [comparisonMethod, setComparisonMethod] = useState<FareComparisonMethod>(
     preferences.fareComparisonMethod
   );
@@ -48,6 +51,18 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
   const [locationEnabled, setLocationEnabled] = useState<boolean>(preferences.locationFilterEnabled);
   const [fromLocation, setFromLocation] = useState<string>(preferences.fromLocation ?? '');
   const [toLocation, setToLocation] = useState<string>(preferences.toLocation ?? '');
+  const [minFarePerKmInput, setMinFarePerKmInput] = useState<string>(
+    preferences.minimumFarePerKmInr ? String(preferences.minimumFarePerKmInr) : ''
+  );
+  const [maxDistanceInput, setMaxDistanceInput] = useState<string>(
+    preferences.maxDistanceKm ? String(preferences.maxDistanceKm) : ''
+  );
+  const [maxDurationInput, setMaxDurationInput] = useState<string>(
+    preferences.maxDurationMin ? String(preferences.maxDurationMin) : ''
+  );
+  const [minScoreInput, setMinScoreInput] = useState<string>(
+    String(preferences.minimumOpportunityScore ?? 0)
+  );
 
   const [savingOnly, setSavingOnly] = useState(false);
   const [activating, setActivating] = useState(false);
@@ -74,6 +89,10 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
     if (!Number.isFinite(parsedFare) || parsedFare < 1 || parsedFare > 50000) {
       return 'Enter a valid positive minimum fare between ₹1 and ₹50,000.';
     }
+    const maxFareVal = maxFareInput.trim() ? Number(maxFareInput.trim()) : null;
+    if (maxFareVal !== null && (!Number.isFinite(maxFareVal) || maxFareVal < Math.round(parsedFare) || maxFareVal > 50000)) {
+      return 'Maximum fare must be greater than or equal to minimum fare (up to ₹50,000).';
+    }
     if (delaySeconds < 1 || delaySeconds > 5) {
       return 'Select a notification delay between 1 and 5 seconds.';
     }
@@ -85,11 +104,18 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
 
   const buildPayload = () => ({
     minimumFareInr: Math.round(parsedFare),
+    maximumFareInr: maxFareInput.trim() ? Math.round(Number(maxFareInput.trim())) : null,
     fareComparisonMethod: comparisonMethod,
     notificationDelaySeconds: delaySeconds,
     locationFilterEnabled: locationEnabled,
     fromLocation: fromLocation.trim() || null,
     toLocation: toLocation.trim() || null,
+    minimumFarePerKmInr: minFarePerKmInput.trim() ? Number(minFarePerKmInput.trim()) : null,
+    maxDistanceKm: maxDistanceInput.trim() ? Number(maxDistanceInput.trim()) : null,
+    maxDurationMin: maxDurationInput.trim() ? Math.round(Number(maxDurationInput.trim())) : null,
+    minimumOpportunityScore: minScoreInput.trim()
+      ? Math.max(0, Math.min(100, Math.round(Number(minScoreInput.trim()) || 0)))
+      : 0,
   });
 
   const handleUseCurrentLocation = async (target: 'from' | 'to') => {
@@ -569,6 +595,80 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
         ) : null}
       </Card>
 
+      {/* D2. Phase 3 Smart Opportunity Scoring & Trip Limits */}
+      <Card style={{ gap: spacing.md }}>
+        <View style={styles.rowBetween}>
+          <View style={{ flex: 1 }}>
+            <Text style={[typography.h3, { color: palette.textPrimary }]}>Smart Opportunity Filters</Text>
+            <Text style={[typography.caption, { color: palette.textMuted }]}>
+              Optional caps & minimum score (0–100) enforced only when trip metrics exist
+            </Text>
+          </View>
+          <Badge label="PHASE 3" tone="primary" />
+        </View>
+
+        <View style={styles.smartGrid}>
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={[typography.micro, { color: palette.textSecondary }]}>MAX FARE (₹)</Text>
+            <TextInput
+              value={maxFareInput}
+              onChangeText={(t) => setMaxFareInput(t.replace(/\D/g, '').slice(0, 5))}
+              keyboardType="number-pad"
+              placeholder="Optional"
+              placeholderTextColor={palette.textMuted}
+              style={[styles.smartInput, { backgroundColor: palette.background, borderColor: palette.border, color: palette.textPrimary }]}
+            />
+          </View>
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={[typography.micro, { color: palette.textSecondary }]}>MIN SCORE (0-100)</Text>
+            <TextInput
+              value={minScoreInput}
+              onChangeText={(t) => setMinScoreInput(t.replace(/\D/g, '').slice(0, 3))}
+              keyboardType="number-pad"
+              placeholder="0"
+              placeholderTextColor={palette.textMuted}
+              style={[styles.smartInput, { backgroundColor: palette.background, borderColor: palette.border, color: palette.textPrimary }]}
+            />
+          </View>
+        </View>
+
+        <View style={styles.smartGrid}>
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={[typography.micro, { color: palette.textSecondary }]}>MIN ₹ / KM</Text>
+            <TextInput
+              value={minFarePerKmInput}
+              onChangeText={(t) => setMinFarePerKmInput(t.replace(/[^\d.]/g, '').slice(0, 5))}
+              keyboardType="decimal-pad"
+              placeholder="Optional"
+              placeholderTextColor={palette.textMuted}
+              style={[styles.smartInput, { backgroundColor: palette.background, borderColor: palette.border, color: palette.textPrimary }]}
+            />
+          </View>
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={[typography.micro, { color: palette.textSecondary }]}>MAX KM</Text>
+            <TextInput
+              value={maxDistanceInput}
+              onChangeText={(t) => setMaxDistanceInput(t.replace(/[^\d.]/g, '').slice(0, 5))}
+              keyboardType="decimal-pad"
+              placeholder="Optional"
+              placeholderTextColor={palette.textMuted}
+              style={[styles.smartInput, { backgroundColor: palette.background, borderColor: palette.border, color: palette.textPrimary }]}
+            />
+          </View>
+          <View style={{ flex: 1, gap: 4 }}>
+            <Text style={[typography.micro, { color: palette.textSecondary }]}>MAX MIN</Text>
+            <TextInput
+              value={maxDurationInput}
+              onChangeText={(t) => setMaxDurationInput(t.replace(/\D/g, '').slice(0, 3))}
+              keyboardType="number-pad"
+              placeholder="Optional"
+              placeholderTextColor={palette.textMuted}
+              style={[styles.smartInput, { backgroundColor: palette.background, borderColor: palette.border, color: palette.textPrimary }]}
+            />
+          </View>
+        </View>
+      </Card>
+
       {/* Dynamic Threshold Preview */}
       <Card style={{ gap: spacing.xs }}>
         <Text style={[typography.h3, { color: palette.textPrimary, marginBottom: 4 }]}>
@@ -742,5 +842,14 @@ const styles = StyleSheet.create({
     justifyContent: 'space-between',
     paddingVertical: 9,
     borderTopWidth: 1,
+  },
+  smartGrid: { flexDirection: 'row', gap: spacing.sm },
+  smartInput: {
+    borderWidth: 1,
+    borderRadius: radius.md,
+    paddingHorizontal: spacing.sm,
+    paddingVertical: 9,
+    fontSize: 14,
+    fontWeight: '600',
   },
 });

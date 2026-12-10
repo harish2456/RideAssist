@@ -54,11 +54,17 @@ export async function requireActiveSubscriptionForPremiumPreferences(
       assistantActive?: boolean;
       floatingOverlayEnabled?: boolean;
       minimumFareInr?: number;
+      maximumFareInr?: number | null;
       fareComparisonMethod?: string;
       notificationDelaySeconds?: number;
       locationFilterEnabled?: boolean;
       fromLocation?: string | null;
       toLocation?: string | null;
+      minimumFarePerKmInr?: number | null;
+      maxDistanceKm?: number | null;
+      maxDurationMin?: number | null;
+      minimumOpportunityScore?: number;
+      scoringWeights?: unknown;
       filterConfigured?: boolean;
     };
 
@@ -66,11 +72,17 @@ export async function requireActiveSubscriptionForPremiumPreferences(
       body.assistantActive === true ||
       body.floatingOverlayEnabled === true ||
       body.minimumFareInr !== undefined ||
+      body.maximumFareInr !== undefined ||
       body.fareComparisonMethod !== undefined ||
       body.notificationDelaySeconds !== undefined ||
       body.locationFilterEnabled !== undefined ||
       body.fromLocation !== undefined ||
       body.toLocation !== undefined ||
+      body.minimumFarePerKmInr !== undefined ||
+      body.maxDistanceKm !== undefined ||
+      body.maxDurationMin !== undefined ||
+      body.minimumOpportunityScore !== undefined ||
+      body.scoringWeights !== undefined ||
       body.filterConfigured === true;
 
     if (!requestsPremium) {

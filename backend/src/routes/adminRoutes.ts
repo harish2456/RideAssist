@@ -44,6 +44,7 @@ router.post(
 );
 
 router.get('/ride-activity', adminController.listRideActivity);
+router.get('/diagnostics', adminController.getSmartDiagnostics);
 
 router.get('/platforms', adminController.listPlatforms);
 router.patch(

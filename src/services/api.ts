@@ -7,10 +7,12 @@ import {
   DriverAnalytics,
   DriverProfile,
   DriverVehicle,
+  OpportunityAnalytics,
   PaymentHistoryItem,
   RazorpayOrderData,
   RideActivityItem,
   RideOpportunityEvent,
+  RideOpportunityItem,
   RidePreferences,
   SubscriptionHistoryItem,
   SubscriptionPlan,
@@ -292,6 +294,7 @@ export const rideAssistApi = {
     estimatedDistanceKm?: number;
     estimatedDurationMin?: number;
     notificationTimestamp?: string;
+    dedupeKey?: string;
   }) {
     return request<RideOpportunityEvent>('/rides/notifications', {
       method: 'POST',
@@ -333,6 +336,53 @@ export const rideAssistApi = {
 
   getAnalytics() {
     return request<DriverAnalytics>('/rides/analytics');
+  },
+
+  getOpportunities(params?: {
+    platform?: string;
+    classification?: string;
+    fromDate?: string;
+    toDate?: string;
+    minFare?: number;
+    maxFare?: number;
+    minScore?: number;
+    maxScore?: number;
+    sortBy?: 'detected_at' | 'score';
+    page?: number;
+    limit?: number;
+  }) {
+    const query = new URLSearchParams();
+    if (params?.platform) query.append('platform', params.platform);
+    if (params?.classification) query.append('classification', params.classification);
+    if (params?.fromDate) query.append('fromDate', params.fromDate);
+    if (params?.toDate) query.append('toDate', params.toDate);
+    if (params?.minFare !== undefined) query.append('minFare', String(params.minFare));
+    if (params?.maxFare !== undefined) query.append('maxFare', String(params.maxFare));
+    if (params?.minScore !== undefined) query.append('minScore', String(params.minScore));
+    if (params?.maxScore !== undefined) query.append('maxScore', String(params.maxScore));
+    if (params?.sortBy) query.append('sortBy', params.sortBy);
+    if (params?.page) query.append('page', String(params.page));
+    if (params?.limit) query.append('limit', String(params.limit));
+    const qs = query.toString();
+    return request<{
+      items: RideOpportunityItem[];
+      pagination: { page: number; limit: number; total: number; hasMore: boolean };
+    }>(`/rides/opportunities${qs ? `?${qs}` : ''}`);
+  },
+
+  getOpportunityAnalytics() {
+    return request<OpportunityAnalytics>('/rides/opportunities/analytics');
+  },
+
+  getSmartDiagnostics() {
+    return request<{
+      algorithmVersion: string;
+      totalEvaluated: number;
+      byClassification: Record<string, number>;
+      byParsingStatus: Record<string, number>;
+      authorizedAutoAcceptanceAvailable: boolean;
+      safetyDisclosure: string;
+    }>('/rides/diagnostics');
   },
 
   getSubscriptionPlans() {

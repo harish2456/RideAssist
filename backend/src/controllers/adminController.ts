@@ -149,6 +149,15 @@ export async function listRideActivity(req: Request, res: Response, next: NextFu
   }
 }
 
+export async function getSmartDiagnostics(_req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await adminService.getSmartDetectionDiagnosticsForAdmin();
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
 export async function listPlatforms(_req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const data = await adminService.listPlatformsForAdmin();

@@ -32,23 +32,34 @@ export const RideActivityPage: React.FC = () => {
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [smartDiag, setSmartDiag] = useState<{
+    algorithmVersion: string;
+    totalEvaluatedOpportunities: number;
+    averageScore: number;
+    incompleteOrErrorCount: number;
+    classificationCounts: Record<string, number>;
+  } | null>(null);
 
   const loadActivity = useCallback(async () => {
     setLoading(true);
     setError(null);
     try {
-      const res = await adminApi.listRideActivity({
-        platform: platform !== 'all' ? platform : undefined,
-        city: city.trim() || undefined,
-        eligibility: eligibility !== 'all' ? eligibility : undefined,
-        fromDate: fromDate || undefined,
-        toDate: toDate || undefined,
-        search: search || undefined,
-        page,
-        limit: 25,
-      });
+      const [res, diagRes] = await Promise.all([
+        adminApi.listRideActivity({
+          platform: platform !== 'all' ? platform : undefined,
+          city: city.trim() || undefined,
+          eligibility: eligibility !== 'all' ? eligibility : undefined,
+          fromDate: fromDate || undefined,
+          toDate: toDate || undefined,
+          search: search || undefined,
+          page,
+          limit: 25,
+        }),
+        adminApi.getSmartDiagnostics().catch(() => null),
+      ]);
       setItems(res.items);
       setPagination(res.pagination);
+      if (diagRes) setSmartDiag(diagRes);
     } catch (err) {
       setError(extractApiErrorMessage(err, 'Failed to load ride activity logs.'));
     } finally {
@@ -83,6 +94,31 @@ export const RideActivityPage: React.FC = () => {
           marked verified by the backend.
         </span>
       </div>
+
+      {smartDiag ? (
+        <div className="mb-5 grid grid-cols-2 gap-3 sm:grid-cols-5">
+          <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 dark:border-navy-800 dark:bg-navy-900">
+            <p className="text-[11px] font-semibold uppercase text-slate-500">Engine Version</p>
+            <p className="mt-1 text-sm font-bold text-navy-900 dark:text-white">{smartDiag.algorithmVersion}</p>
+          </div>
+          <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 dark:border-navy-800 dark:bg-navy-900">
+            <p className="text-[11px] font-semibold uppercase text-slate-500">Scored Total</p>
+            <p className="mt-1 text-lg font-bold text-navy-900 dark:text-white">{smartDiag.totalEvaluatedOpportunities}</p>
+          </div>
+          <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 dark:border-navy-800 dark:bg-navy-900">
+            <p className="text-[11px] font-semibold uppercase text-slate-500">Strong Matches</p>
+            <p className="mt-1 text-lg font-bold text-emerald-600">{smartDiag.classificationCounts.STRONG_MATCH ?? 0}</p>
+          </div>
+          <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 dark:border-navy-800 dark:bg-navy-900">
+            <p className="text-[11px] font-semibold uppercase text-slate-500">Avg Score</p>
+            <p className="mt-1 text-lg font-bold text-blue-600">{smartDiag.averageScore}/100</p>
+          </div>
+          <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 dark:border-navy-800 dark:bg-navy-900">
+            <p className="text-[11px] font-semibold uppercase text-slate-500">Parser Incomplete</p>
+            <p className="mt-1 text-lg font-bold text-amber-600">{smartDiag.incompleteOrErrorCount}</p>
+          </div>
+        </div>
+      ) : null}
 
       {/* Filters */}
       <div className="mb-5 grid grid-cols-1 gap-3 rounded-2xl border border-slate-200/80 bg-white p-4 shadow-card dark:border-navy-800 dark:bg-navy-900 md:grid-cols-6">

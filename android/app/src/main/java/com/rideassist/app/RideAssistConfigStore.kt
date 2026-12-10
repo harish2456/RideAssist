@@ -46,11 +46,16 @@ data class DiagnosticSummary(
 object RideAssistConfigStore {
     private const val PREFS = "rideassist_companion_config"
     private const val KEY_MIN_FARE = "minimum_fare_inr"
+    private const val KEY_MAX_FARE = "maximum_fare_inr"
     private const val KEY_COMPARISON_METHOD = "fare_comparison_method"
     private const val KEY_NOTIFICATION_DELAY = "notification_delay_seconds"
     private const val KEY_LOCATION_FILTER_ENABLED = "location_filter_enabled"
     private const val KEY_FROM_LOCATION = "from_location"
     private const val KEY_TO_LOCATION = "to_location"
+    private const val KEY_MIN_FARE_PER_KM = "min_fare_per_km_inr"
+    private const val KEY_MAX_DISTANCE_KM = "max_distance_km"
+    private const val KEY_MAX_DURATION_MIN = "max_duration_min"
+    private const val KEY_MIN_OPP_SCORE = "min_opportunity_score"
     private const val KEY_FILTER_CONFIGURED = "filter_configured"
     private const val KEY_ASSISTANT_ACTIVE = "assistant_active"
     private const val KEY_FLOATING_ENABLED = "floating_overlay_enabled"
@@ -100,6 +105,24 @@ object RideAssistConfigStore {
     private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 
     fun getMinimumFare(context: Context): Int = prefs(context).getInt(KEY_MIN_FARE, 300)
+    fun getMaximumFare(context: Context): Int? {
+        val v = prefs(context).getInt(KEY_MAX_FARE, 0)
+        return if (v > 0) v else null
+    }
+    fun getMinimumFarePerKm(context: Context): Double? {
+        val v = prefs(context).getFloat(KEY_MIN_FARE_PER_KM, 0f).toDouble()
+        return if (v > 0.0) v else null
+    }
+    fun getMaxDistanceKm(context: Context): Double? {
+        val v = prefs(context).getFloat(KEY_MAX_DISTANCE_KM, 0f).toDouble()
+        return if (v > 0.0) v else null
+    }
+    fun getMaxDurationMin(context: Context): Int? {
+        val v = prefs(context).getInt(KEY_MAX_DURATION_MIN, 0)
+        return if (v > 0) v else null
+    }
+    fun getMinimumOpportunityScore(context: Context): Int =
+        prefs(context).getInt(KEY_MIN_OPP_SCORE, 0).coerceIn(0, 100)
     fun getComparisonMethod(context: Context): String = prefs(context).getString(KEY_COMPARISON_METHOD, "gte") ?: "gte"
     fun getNotificationDelaySeconds(context: Context): Int =
         prefs(context).getInt(KEY_NOTIFICATION_DELAY, 1).coerceIn(1, 5)
@@ -149,15 +172,25 @@ object RideAssistConfigStore {
         floatingOverlayEnabled: Boolean,
         enabledPackages: Set<String>,
         soundAlertsEnabled: Boolean,
-        vibrationAlertsEnabled: Boolean
+        vibrationAlertsEnabled: Boolean,
+        maximumFareInr: Int? = null,
+        minimumFarePerKmInr: Double? = null,
+        maxDistanceKm: Double? = null,
+        maxDurationMin: Int? = null,
+        minimumOpportunityScore: Int = 0
     ) {
         prefs(context).edit()
             .putInt(KEY_MIN_FARE, minimumFareInr)
+            .putInt(KEY_MAX_FARE, maximumFareInr ?: 0)
             .putString(KEY_COMPARISON_METHOD, fareComparisonMethod)
             .putInt(KEY_NOTIFICATION_DELAY, notificationDelaySeconds.coerceIn(1, 5))
             .putBoolean(KEY_LOCATION_FILTER_ENABLED, locationFilterEnabled)
             .putString(KEY_FROM_LOCATION, fromLocation?.takeIf { it.isNotBlank() })
             .putString(KEY_TO_LOCATION, toLocation?.takeIf { it.isNotBlank() })
+            .putFloat(KEY_MIN_FARE_PER_KM, (minimumFarePerKmInr ?: 0.0).toFloat())
+            .putFloat(KEY_MAX_DISTANCE_KM, (maxDistanceKm ?: 0.0).toFloat())
+            .putInt(KEY_MAX_DURATION_MIN, maxDurationMin ?: 0)
+            .putInt(KEY_MIN_OPP_SCORE, minimumOpportunityScore.coerceIn(0, 100))
             .putBoolean(KEY_FILTER_CONFIGURED, filterConfigured)
             .putBoolean(KEY_ASSISTANT_ACTIVE, assistantActive)
             .putBoolean(KEY_FLOATING_ENABLED, floatingOverlayEnabled)

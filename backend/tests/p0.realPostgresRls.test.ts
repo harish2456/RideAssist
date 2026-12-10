@@ -30,6 +30,8 @@ const MIGRATION_FILES = [
   '010_phase1_porter_and_defaults.sql',
   '011_phase2_payment_audit.sql',
   '012_phase2_rls_payment_audit.sql',
+  '013_phase3_smart_opportunities.sql',
+  '014_phase3_rls_smart_opportunities.sql',
 ] as const;
 
 const ALL_RLS_TABLES = [
@@ -53,6 +55,7 @@ const ALL_RLS_TABLES = [
   'payment_refunds',
   'admin_audit_logs',
   'payment_audit_logs',
+  'ride_opportunities',
 ] as const;
 
 async function applyMigrationsIdempotently(pool: Pool): Promise<string[]> {
@@ -176,7 +179,7 @@ describeRealPg('P0-6 — Real PostgreSQL 15+ Migrations, FORCE RLS & Cross-Drive
     }
   });
 
-  it('Verifies migrations 001–012 are repeatable, rideassist_app is NOLOGIN NOBYPASSRLS, and FORCE RLS is active on all 20 domain tables', async () => {
+  it('Verifies migrations 001–014 are repeatable, rideassist_app is NOLOGIN NOBYPASSRLS, and FORCE RLS is active on all 21 domain tables', async () => {
     // Repeatability check: second pass applies 0 new migrations
     const reApplied = await applyMigrationsIdempotently(pool);
     expect(reApplied).toEqual([]);
@@ -235,6 +238,7 @@ describeRealPg('P0-6 — Real PostgreSQL 15+ Migrations, FORCE RLS & Cross-Drive
       expect((await client.query('SELECT id FROM payment_refunds')).rows).toHaveLength(0);
       expect((await client.query('SELECT id FROM admin_audit_logs')).rows).toHaveLength(0);
       expect((await client.query('SELECT id FROM payment_audit_logs')).rows).toHaveLength(0);
+      expect((await client.query('SELECT id FROM ride_opportunities')).rows).toHaveLength(0);
       await client.query('COMMIT');
 
       // 2. Driver A CAN read own profile, vehicle, subscription, and payment

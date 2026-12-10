@@ -84,9 +84,12 @@ export const AppNavigator: React.FC = () => {
         detectedFareInr: event.detectedFareInr,
         pickupInfo: event.pickupInfo ?? undefined,
         dropInfo: event.dropInfo ?? undefined,
+        estimatedDistanceKm: event.estimatedDistanceKm ?? undefined,
+        estimatedDurationMin: event.estimatedDurationMin ?? undefined,
         rawTitle: event.rawTitle ?? undefined,
         rawBody: event.rawBody ?? undefined,
         notificationTimestamp: event.receivedAt,
+        dedupeKey: event.dedupeKey ?? undefined,
       }).catch(() => undefined);
     });
 

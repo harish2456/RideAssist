@@ -428,6 +428,21 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
     @ReactMethod
     fun syncAssistantConfig(config: ReadableMap, promise: Promise) {
         val minFare = if (config.hasKey("minimumFareInr")) config.getInt("minimumFareInr") else 300
+        val maxFare = if (config.hasKey("maximumFareInr") && !config.isNull("maximumFareInr")) {
+            config.getInt("maximumFareInr").takeIf { it > 0 }
+        } else null
+        val minFarePerKm = if (config.hasKey("minimumFarePerKmInr") && !config.isNull("minimumFarePerKmInr")) {
+            config.getDouble("minimumFarePerKmInr").takeIf { it > 0.0 }
+        } else null
+        val maxDistanceKm = if (config.hasKey("maxDistanceKm") && !config.isNull("maxDistanceKm")) {
+            config.getDouble("maxDistanceKm").takeIf { it > 0.0 }
+        } else null
+        val maxDurationMin = if (config.hasKey("maxDurationMin") && !config.isNull("maxDurationMin")) {
+            config.getInt("maxDurationMin").takeIf { it > 0 }
+        } else null
+        val minOppScore = if (config.hasKey("minimumOpportunityScore") && !config.isNull("minimumOpportunityScore")) {
+            config.getInt("minimumOpportunityScore").coerceIn(0, 100)
+        } else 0
         val comparisonMethod = if (config.hasKey("fareComparisonMethod") && !config.isNull("fareComparisonMethod")) {
             config.getString("fareComparisonMethod") ?: "gte"
         } else {
@@ -479,7 +494,12 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
             floatingOverlayEnabled = floating,
             enabledPackages = packages,
             soundAlertsEnabled = sound,
-            vibrationAlertsEnabled = vibration
+            vibrationAlertsEnabled = vibration,
+            maximumFareInr = maxFare,
+            minimumFarePerKmInr = minFarePerKm,
+            maxDistanceKm = maxDistanceKm,
+            maxDurationMin = maxDurationMin,
+            minimumOpportunityScore = minOppScore
         )
 
         if (!active) {

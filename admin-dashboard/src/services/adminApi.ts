@@ -294,7 +294,7 @@ export const adminApi = {
     return res.data.data;
   },
 
-  // Ride Activity
+  // Ride Activity & Phase 3 Smart Diagnostics
   async listRideActivity(params: {
     platform?: string;
     city?: string;
@@ -310,6 +310,47 @@ export const adminApi = {
       '/admin/ride-activity',
       { params }
     );
+    return res.data.data;
+  },
+
+  async getSmartDiagnostics(): Promise<{
+    algorithmVersion: string;
+    totalEvaluatedOpportunities: number;
+    averageScore: number;
+    incompleteOrErrorCount: number;
+    classificationCounts: Record<string, number>;
+    parserHealthCounts: Record<string, number>;
+    platformMetrics: Array<{
+      platformSlug: string;
+      platformName: string;
+      total: number;
+      eligible: number;
+      incomplete: number;
+      averageScore: number;
+      averageConfidence: number;
+    }>;
+    privacyNotice: string;
+  }> {
+    const res = await apiClient.get<
+      ApiEnvelope<{
+        algorithmVersion: string;
+        totalEvaluatedOpportunities: number;
+        averageScore: number;
+        incompleteOrErrorCount: number;
+        classificationCounts: Record<string, number>;
+        parserHealthCounts: Record<string, number>;
+        platformMetrics: Array<{
+          platformSlug: string;
+          platformName: string;
+          total: number;
+          eligible: number;
+          incomplete: number;
+          averageScore: number;
+          averageConfidence: number;
+        }>;
+        privacyNotice: string;
+      }>
+    >('/admin/diagnostics');
     return res.data.data;
   },
 

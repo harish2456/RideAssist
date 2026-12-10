@@ -56,5 +56,9 @@ router.patch(
   rideController.updateActivityStatus
 );
 router.get('/analytics', requireActiveSubscription, rideController.getAnalytics);
+router.get('/opportunities', requireActiveSubscription, rideController.listOpportunities);
+router.get('/opportunities/analytics', requireActiveSubscription, rideController.getOpportunityAnalytics);
+router.get('/opportunities/:opportunityId', requireActiveSubscription, rideController.getOpportunityDetail);
+router.get('/diagnostics', rideController.getDiagnostics);
 
 export default router;

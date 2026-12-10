@@ -110,3 +110,51 @@ export async function getAnalytics(req: Request, res: Response, next: NextFuncti
     next(err);
   }
 }
+
+export async function listOpportunities(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await rideService.listRideOpportunities(req.user!.id, {
+      platform: typeof req.query.platform === 'string' ? req.query.platform : undefined,
+      classification: typeof req.query.classification === 'string' ? req.query.classification : undefined,
+      fromDate: typeof req.query.fromDate === 'string' ? req.query.fromDate : undefined,
+      toDate: typeof req.query.toDate === 'string' ? req.query.toDate : undefined,
+      minFare: typeof req.query.minFare === 'string' ? Number(req.query.minFare) : undefined,
+      maxFare: typeof req.query.maxFare === 'string' ? Number(req.query.maxFare) : undefined,
+      minScore: typeof req.query.minScore === 'string' ? Number(req.query.minScore) : undefined,
+      maxScore: typeof req.query.maxScore === 'string' ? Number(req.query.maxScore) : undefined,
+      sortBy: req.query.sortBy === 'score' ? 'score' : 'detected_at',
+      page: typeof req.query.page === 'string' ? Number(req.query.page) : undefined,
+      limit: typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined,
+    });
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getOpportunityDetail(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await rideService.getRideOpportunityDetail(req.user!.id, String(req.params.opportunityId));
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getOpportunityAnalytics(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await rideService.getOpportunityAnalytics(req.user!.id);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getDiagnostics(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await rideService.getDriverSmartDiagnostics(req.user!.id);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}

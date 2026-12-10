@@ -1,4 +1,9 @@
 import { query, withTransaction } from '../config/database';
+import {
+  DEFAULT_CLASSIFICATION_THRESHOLDS,
+  DEFAULT_SCORING_WEIGHTS,
+  OPPORTUNITY_ALGORITHM_VERSION,
+} from '../utils/opportunityEngine';
 import { hashPassword, hashPhoneNumber, normalizeIndianPhone } from '../utils/crypto';
 import { AppError } from '../utils/errors';
 import { istDateEndUtc, istDateStartUtc, toIstDateString } from '../utils/istTime';
@@ -1275,4 +1280,88 @@ export async function setAdminUserStatus(
       sessionsRevoked: !isActive,
     };
   }, { role: 'system_auth' });
+}
+
+/**
+ * Aggregated privacy-safe Phase 3 smart detection & parser health diagnostics for Admin Dashboard.
+ * Strictly excludes driver phone numbers, private location histories, payment credentials, and raw notification text.
+ */
+export async function getSmartDetectionDiagnosticsForAdmin() {
+  const res = await query<{
+    platform_slug: string;
+    platform_name: string;
+    parsing_status: string;
+    classification: string;
+    processing_status: string;
+    opportunity_score: number;
+    extraction_confidence: string;
+  }>(
+    `SELECT platform_slug, platform_name, parsing_status, classification,
+            processing_status, opportunity_score, extraction_confidence
+     FROM ride_opportunities
+     ORDER BY detected_at DESC
+     LIMIT 5000`
+  );
+
+  const rows = res.rows;
+  const classificationCounts: Record<string, number> = {
+    STRONG_MATCH: 0,
+    GOOD_MATCH: 0,
+    LOW_MATCH: 0,
+    REJECTED: 0,
+    NEEDS_REVIEW: 0,
+    INCOMPLETE_DATA: 0,
+    DUPLICATE: 0,
+  };
+  const parserHealthCounts: Record<string, number> = {};
+  const platformStats = new Map<
+    string,
+    { platformSlug: string; platformName: string; total: number; eligible: number; incomplete: number; scoreSum: number; confSum: number }
+  >();
+
+  for (const r of rows) {
+    classificationCounts[r.classification] = (classificationCounts[r.classification] ?? 0) + 1;
+    parserHealthCounts[r.parsing_status] = (parserHealthCounts[r.parsing_status] ?? 0) + 1;
+    const entry = platformStats.get(r.platform_slug) ?? {
+      platformSlug: r.platform_slug,
+      platformName: r.platform_name,
+      total: 0,
+      eligible: 0,
+      incomplete: 0,
+      scoreSum: 0,
+      confSum: 0,
+    };
+    entry.total += 1;
+    if (['STRONG_MATCH', 'GOOD_MATCH', 'LOW_MATCH'].includes(r.classification)) entry.eligible += 1;
+    if (r.classification === 'INCOMPLETE_DATA' || r.parsing_status === 'incomplete_notification') entry.incomplete += 1;
+    entry.scoreSum += Number(r.opportunity_score);
+    entry.confSum += Number(r.extraction_confidence);
+    platformStats.set(r.platform_slug, entry);
+  }
+
+  return {
+    algorithmVersion: OPPORTUNITY_ALGORITHM_VERSION,
+    defaultWeights: DEFAULT_SCORING_WEIGHTS,
+    classificationThresholds: DEFAULT_CLASSIFICATION_THRESHOLDS,
+    totalEvaluatedOpportunities: rows.length,
+    averageScore:
+      rows.length > 0 ? Math.round(rows.reduce((s, r) => s + Number(r.opportunity_score), 0) / rows.length) : 0,
+    incompleteOrErrorCount:
+      (classificationCounts.INCOMPLETE_DATA ?? 0) +
+      (parserHealthCounts.invalid_fare ?? 0) +
+      (parserHealthCounts.unsupported_format ?? 0),
+    classificationCounts,
+    parserHealthCounts,
+    platformMetrics: Array.from(platformStats.values()).map((p) => ({
+      platformSlug: p.platformSlug,
+      platformName: p.platformName,
+      total: p.total,
+      eligible: p.eligible,
+      incomplete: p.incomplete,
+      averageScore: Math.round(p.scoreSum / p.total),
+      averageConfidence: Math.round((p.confSum / p.total) * 100) / 100,
+    })),
+    privacyNotice:
+      'Aggregated diagnostics only. No driver phone numbers, private location histories, or raw notification texts are exposed.',
+  };
 }

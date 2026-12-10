@@ -29,11 +29,24 @@ export const adminRefundSchema = z.object({
 
 export const updateRidePreferencesSchema = z.object({
   minimumFareInr: z.number().int().min(1).max(50000).optional(),
+  maximumFareInr: z.number().int().min(1).max(50000).nullable().optional(),
   fareComparisonMethod: z.enum(['gte', 'gt', 'eq']).optional(),
   notificationDelaySeconds: z.number().int().min(1).max(5).optional(),
   locationFilterEnabled: z.boolean().optional(),
   fromLocation: z.string().trim().max(200).nullable().optional(),
   toLocation: z.string().trim().max(200).nullable().optional(),
+  minimumFarePerKmInr: z.number().finite().min(1).max(500).nullable().optional(),
+  maxDistanceKm: z.number().finite().min(0.5).max(500).nullable().optional(),
+  maxDurationMin: z.number().int().min(1).max(720).nullable().optional(),
+  minimumOpportunityScore: z.number().int().min(0).max(100).optional(),
+  scoringWeights: z
+    .object({
+      fareWeight: z.number().min(0).max(100),
+      routeWeight: z.number().min(0).max(100),
+      confidenceWeight: z.number().min(0).max(100),
+      detailWeight: z.number().min(0).max(100),
+    })
+    .optional(),
   filterConfigured: z.boolean().optional(),
   assistantActive: z.boolean().optional(),
   floatingOverlayEnabled: z.boolean().optional(),

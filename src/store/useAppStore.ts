@@ -16,9 +16,11 @@ import {
   DriverAnalytics,
   DriverVehicle,
   FareComparisonMethod,
+  OpportunityAnalytics,
   PaymentHistoryItem,
   RideActivityItem,
   RideOpportunityEvent,
+  RideOpportunityItem,
   RidePreferences,
   SubscriptionHistoryItem,
   SubscriptionPlan,
@@ -31,11 +33,16 @@ import {
 
 export interface FareLocationFilterInput {
   minimumFareInr: number;
+  maximumFareInr?: number | null;
   fareComparisonMethod: FareComparisonMethod;
   notificationDelaySeconds: number;
   locationFilterEnabled: boolean;
   fromLocation: string | null;
   toLocation: string | null;
+  minimumFarePerKmInr?: number | null;
+  maxDistanceKm?: number | null;
+  maxDurationMin?: number | null;
+  minimumOpportunityScore?: number;
 }
 
 interface ScopedLocalVehicleCache {
@@ -45,11 +52,17 @@ interface ScopedLocalVehicleCache {
 
 const DEFAULT_PREFERENCES: RidePreferences = {
   minimumFareInr: 300,
+  maximumFareInr: null,
   fareComparisonMethod: 'gte',
   notificationDelaySeconds: 1,
   locationFilterEnabled: false,
   fromLocation: null,
   toLocation: null,
+  minimumFarePerKmInr: null,
+  maxDistanceKm: null,
+  maxDurationMin: null,
+  minimumOpportunityScore: 0,
+  scoringWeights: { fareWeight: 45, routeWeight: 25, confidenceWeight: 15, detailWeight: 15 },
   filterConfigured: false,
   assistantActive: false,
   floatingOverlayEnabled: false,
@@ -253,11 +266,16 @@ async function pushNativeSync(
     RideAssistNative.syncEntitlementLease(subscription?.entitlement ?? null, userId).catch(() => undefined),
     RideAssistNative.syncAssistantConfig({
       minimumFareInr: prefs.minimumFareInr,
+      maximumFareInr: prefs.maximumFareInr ?? null,
       fareComparisonMethod: prefs.fareComparisonMethod,
       notificationDelaySeconds: prefs.notificationDelaySeconds,
       locationFilterEnabled: prefs.locationFilterEnabled,
       fromLocation: prefs.fromLocation,
       toLocation: prefs.toLocation,
+      minimumFarePerKmInr: prefs.minimumFarePerKmInr ?? null,
+      maxDistanceKm: prefs.maxDistanceKm ?? null,
+      maxDurationMin: prefs.maxDurationMin ?? null,
+      minimumOpportunityScore: prefs.minimumOpportunityScore ?? 0,
       filterConfigured: prefs.filterConfigured,
       assistantActive: prefs.assistantActive,
       floatingOverlayEnabled: prefs.floatingOverlayEnabled,
@@ -280,7 +298,9 @@ interface AppStoreState {
   preferences: RidePreferences;
   platforms: SupportedPlatform[];
   recentActivity: RideActivityItem[];
+  opportunities: RideOpportunityItem[];
   analytics: DriverAnalytics | null;
+  opportunityAnalytics: OpportunityAnalytics | null;
   paymentHistory: PaymentHistoryItem[];
   supportTickets: SupportTicket[];
   latestEligibleOpportunity: RideOpportunityEvent | null;
@@ -361,7 +381,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
   preferences: DEFAULT_PREFERENCES,
   platforms: DEFAULT_PLATFORMS,
   recentActivity: [],
+  opportunities: [],
   analytics: null,
+  opportunityAnalytics: null,
   paymentHistory: [],
   supportTickets: [],
   latestEligibleOpportunity: null,
@@ -644,20 +666,24 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       await pushNativeSync(authUser.id, syncedPrefs, plats, sub);
 
       if (sub.hasAccess) {
-        const [actRes, stats] = await Promise.all([
+        const [actRes, stats, oppRes, oppStats] = await Promise.all([
           rideAssistApi.getRideActivity({ page: 1, limit: 50 }),
           rideAssistApi.getAnalytics(),
+          rideAssistApi.getOpportunities({ page: 1, limit: 50 }).catch(() => ({ items: [] })),
+          rideAssistApi.getOpportunityAnalytics().catch(() => null),
         ]);
         set({
           recentActivity: actRes.items,
           analytics: stats,
+          opportunities: oppRes.items,
+          opportunityAnalytics: oppStats,
         });
       } else {
         if (RideAssistNative.isAvailable()) {
           await RideAssistNative.stopFloatingAssistant().catch(() => undefined);
           await RideAssistNative.clearEntitlementLease().catch(() => undefined);
         }
-        set({ recentActivity: [], analytics: null });
+        set({ recentActivity: [], opportunities: [], analytics: null, opportunityAnalytics: null });
       }
     } catch (err) {
       if (err instanceof ApiError && err.status === 401) {
@@ -697,11 +723,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
     const payload = {
       minimumFareInr: Math.round(config.minimumFareInr),
+      maximumFareInr: config.maximumFareInr ? Math.round(config.maximumFareInr) : null,
       fareComparisonMethod: config.fareComparisonMethod,
       notificationDelaySeconds: Math.min(5, Math.max(1, Math.round(config.notificationDelaySeconds))),
       locationFilterEnabled: config.locationFilterEnabled,
       fromLocation: config.fromLocation?.trim() || null,
       toLocation: config.toLocation?.trim() || null,
+      minimumFarePerKmInr: config.minimumFarePerKmInr ?? null,
+      maxDistanceKm: config.maxDistanceKm ?? null,
+      maxDurationMin: config.maxDurationMin ? Math.round(config.maxDurationMin) : null,
+      minimumOpportunityScore:
+        config.minimumOpportunityScore !== undefined
+          ? Math.max(0, Math.min(100, Math.round(config.minimumOpportunityScore)))
+          : 0,
       filterConfigured: true,
     };
 
@@ -778,11 +812,19 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     try {
       const payload = {
         minimumFareInr: Math.round(config.minimumFareInr),
+        maximumFareInr: config.maximumFareInr ? Math.round(config.maximumFareInr) : null,
         fareComparisonMethod: config.fareComparisonMethod,
         notificationDelaySeconds: Math.round(config.notificationDelaySeconds),
         locationFilterEnabled: config.locationFilterEnabled,
         fromLocation: config.fromLocation?.trim() || null,
         toLocation: config.toLocation?.trim() || null,
+        minimumFarePerKmInr: config.minimumFarePerKmInr ?? null,
+        maxDistanceKm: config.maxDistanceKm ?? null,
+        maxDurationMin: config.maxDurationMin ? Math.round(config.maxDurationMin) : null,
+        minimumOpportunityScore:
+          config.minimumOpportunityScore !== undefined
+            ? Math.max(0, Math.min(100, Math.round(config.minimumOpportunityScore)))
+            : 0,
         filterConfigured: true,
         assistantActive: true,
       };
@@ -1108,7 +1150,9 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       preferences: DEFAULT_PREFERENCES,
       platforms: DEFAULT_PLATFORMS,
       recentActivity: [],
+      opportunities: [],
       analytics: null,
+      opportunityAnalytics: null,
       paymentHistory: [],
       supportTickets: [],
       latestEligibleOpportunity: null,

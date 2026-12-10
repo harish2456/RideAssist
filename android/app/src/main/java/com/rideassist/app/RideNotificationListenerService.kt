@@ -71,9 +71,8 @@ class RideNotificationListenerService : NotificationListenerService() {
         }
     }
 
-    private val recentFingerprints = ConcurrentHashMap<String, Long>()
+    private val deduplicator = OpportunityEventDeduplicator(dedupeWindowMs = 30_000L, maxTrackedEntries = 256)
     private val pendingAlertsByKey = ConcurrentHashMap<String, Runnable>()
-    private val dedupeWindowMs = 30_000L
     private val dispatchHandler = Handler(Looper.getMainLooper())
 
     private fun cancelPendingAlertsInternal() {
@@ -116,6 +115,7 @@ class RideNotificationListenerService : NotificationListenerService() {
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         val key = sbn?.key ?: return
+        deduplicator.removeKey(key)
         pendingAlertsByKey.remove(key)?.let { runnable ->
             dispatchHandler.removeCallbacks(runnable)
         }
@@ -169,80 +169,87 @@ class RideNotificationListenerService : NotificationListenerService() {
         val minFare = RideAssistConfigStore.getMinimumFare(this)
         val comparisonMethod = RideAssistConfigStore.getComparisonMethod(this)
         val delaySeconds = RideAssistConfigStore.getNotificationDelaySeconds(this)
-        val locationFilterEnabled = RideAssistConfigStore.isLocationFilterEnabled(this)
-        val fromLocation = RideAssistConfigStore.getFromLocation(this)
-        val toLocation = RideAssistConfigStore.getToLocation(this)
+        val smartConfig = SmartFilterConfig(
+            minimumFareInr = minFare,
+            maximumFareInr = RideAssistConfigStore.getMaximumFare(this),
+            fareComparisonMethod = comparisonMethod,
+            locationFilterEnabled = RideAssistConfigStore.isLocationFilterEnabled(this),
+            fromLocation = RideAssistConfigStore.getFromLocation(this),
+            toLocation = RideAssistConfigStore.getToLocation(this),
+            minimumFarePerKmInr = RideAssistConfigStore.getMinimumFarePerKm(this),
+            maxDistanceKm = RideAssistConfigStore.getMaxDistanceKm(this),
+            maxDurationMin = RideAssistConfigStore.getMaxDurationMin(this),
+            minimumOpportunityScore = RideAssistConfigStore.getMinimumOpportunityScore(this)
+        )
 
-        val parsed = RideAssistFareParser.parseNotification(
+        val evaluated = RideAssistOpportunityEngine.evaluateOpportunity(
             packageName = pkg,
             title = title,
             body = combinedBody,
             timestampMs = now,
-            locationFilterEnabled = locationFilterEnabled,
-            fromLocation = fromLocation,
-            toLocation = toLocation
+            config = smartConfig
         )
 
-        val fareInr = parsed.detectedFareInr
-        if (fareInr == null) {
-            RideAssistConfigStore.recordDiagnosticEvent(this, parsed.parsingStatus, parsed.platformSlug, now)
+        val fareInr = evaluated.detectedFareInr
+        val farePaise = evaluated.detectedFarePaise
+        if (fareInr == null || farePaise == null) {
+            RideAssistConfigStore.recordDiagnosticEvent(this, evaluated.parsingStatus, evaluated.platformSlug, now)
             return
         }
 
-        // Periodically prune stale fingerprints safely on API 24–35
-        if (recentFingerprints.size > 200) {
-            val iter = recentFingerprints.entries.iterator()
-            while (iter.hasNext()) {
-                val entry = iter.next()
-                if ((now - entry.value) > dedupeWindowMs) {
-                    iter.remove()
-                }
-            }
-        }
-
-        val pkgLower = pkg.lowercase(Locale.US)
-        val farePaise = RideAssistFareParser.toPaise(fareInr)
-        val pickupFingerprint = parsed.pickupLocation?.lowercase(Locale.US)?.take(40).orEmpty()
-        val dropFingerprint = parsed.destinationLocation?.lowercase(Locale.US)?.take(40).orEmpty()
-        val fingerprint = "$pkgLower|$farePaise|$pickupFingerprint|$dropFingerprint"
-        val lastSeen = recentFingerprints[fingerprint]
-        if (lastSeen != null && (now - lastSeen) < dedupeWindowMs) {
+        val fingerprint = deduplicator.computeStableFingerprint(
+            platformSlug = evaluated.platformSlug,
+            farePaise = farePaise,
+            pickupLocation = evaluated.pickupLocation,
+            destinationLocation = evaluated.destinationLocation,
+            distanceKm = evaluated.distanceKm
+        )
+        val dedupeDecision = deduplicator.evaluate(
+            notificationKey = sbn.key,
+            fingerprint = fingerprint,
+            postTimeMs = sbn.postTime,
+            nowMs = now
+        )
+        if (dedupeDecision == DedupeDecision.SUPPRESS_DUPLICATE || dedupeDecision == DedupeDecision.IGNORE_OUT_OF_ORDER) {
             RideAssistConfigStore.recordDiagnosticEvent(
                 this,
                 ParsingStatus.DUPLICATE_NOTIFICATION,
-                parsed.platformSlug,
+                evaluated.platformSlug,
                 now
             )
             return
         }
-        recentFingerprints[fingerprint] = now
 
-        RideAssistConfigStore.recordDiagnosticEvent(this, parsed.parsingStatus, parsed.platformSlug, now)
+        RideAssistConfigStore.recordDiagnosticEvent(this, evaluated.parsingStatus, evaluated.platformSlug, now)
 
-        val fareEligible = RideAssistFareParser.isEligible(fareInr, minFare, comparisonMethod)
-        val routePasses = parsed.routeMatchStatus == RouteMatchStatus.NOT_APPLICABLE ||
-            parsed.routeMatchStatus == RouteMatchStatus.MATCHED
-        val finalEligible = fareEligible && routePasses
+        val finalEligible = evaluated.shouldAlertDriver
 
         val eventPayload = Arguments.createMap().apply {
-            putString("platformSlug", parsed.platformSlug)
-            putString("platformName", parsed.platformName)
+            putString("platformSlug", evaluated.platformSlug)
+            putString("platformName", evaluated.platformName)
             putString("packageName", pkg)
             putDouble("detectedFareInr", fareInr)
-            putString("currency", parsed.currency)
+            putDouble("detectedFarePaise", farePaise.toDouble())
+            putString("currency", evaluated.currency)
             putInt("appliedMinimumFareInr", minFare)
             putString("appliedComparisonMethod", comparisonMethod)
-            putString("routeMatchStatus", parsed.routeMatchStatus.wireValue)
-            putString("parsingStatus", parsed.parsingStatus.wireValue)
-            putDouble("extractionConfidence", parsed.extractionConfidence)
+            putString("routeMatchStatus", evaluated.routeMatchStatus.wireValue)
+            putString("parsingStatus", evaluated.parsingStatus.wireValue)
+            putDouble("extractionConfidence", evaluated.extractionConfidence)
             putInt("notificationDelaySeconds", delaySeconds)
+            putInt("score", evaluated.score)
+            putString("classification", evaluated.classification.wireValue)
+            putString("algorithmVersion", evaluated.algorithmVersion)
+            putString("recommendation", evaluated.explanation.recommendation)
             putBoolean("isEligible", finalEligible)
             putBoolean("shouldAlertDriver", finalEligible)
-            if (parsed.pickupLocation != null) putString("pickupInfo", parsed.pickupLocation)
-            if (parsed.destinationLocation != null) putString("dropInfo", parsed.destinationLocation)
-            putString("rawTitle", title?.take(200))
-            putString("rawBody", combinedBody?.take(500))
-            putString("receivedAt", parsed.notificationTimestamp)
+            if (evaluated.pickupLocation != null) putString("pickupInfo", evaluated.pickupLocation)
+            if (evaluated.destinationLocation != null) putString("dropInfo", evaluated.destinationLocation)
+            if (evaluated.distanceKm != null) putDouble("estimatedDistanceKm", evaluated.distanceKm)
+            if (evaluated.durationMin != null) putInt("estimatedDurationMin", evaluated.durationMin)
+            if (evaluated.farePerKmInr != null) putDouble("farePerKmInr", evaluated.farePerKmInr)
+            putString("dedupeKey", fingerprint)
+            putString("receivedAt", evaluated.notificationTimestamp)
         }
         RideAssistEventBus.emit("RideAssistNotificationDetected", eventPayload)
 
@@ -262,19 +269,19 @@ class RideNotificationListenerService : NotificationListenerService() {
 
                 RideAssistAlertNotifier.postEligibleRideAlert(
                     context = this,
-                    platformName = parsed.platformName,
+                    platformName = evaluated.platformName,
                     packageName = pkg,
                     fareInr = fareInr,
-                    pickupInfo = parsed.pickupLocation,
-                    dropInfo = parsed.destinationLocation
+                    pickupInfo = evaluated.pickupLocation,
+                    dropInfo = evaluated.destinationLocation
                 )
 
                 RideAssistForegroundService.dispatchAlertToRunningOverlay(
-                    platformName = parsed.platformName,
+                    platformName = evaluated.platformName,
                     packageName = pkg,
                     fareInr = fareInr,
-                    pickupInfo = parsed.pickupLocation,
-                    dropInfo = parsed.destinationLocation
+                    pickupInfo = evaluated.pickupLocation,
+                    dropInfo = evaluated.destinationLocation
                 )
             }
             pendingAlertsByKey[notifKey] = scheduledRunnable

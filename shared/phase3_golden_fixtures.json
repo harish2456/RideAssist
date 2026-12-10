@@ -1,0 +1,267 @@
+{
+  "algorithmVersion": "phase3-v1.0.0",
+  "description": "Shared deterministic golden test fixtures validating identical fare filtering, route matching, distance/duration extraction, scoring (0-100), and classification parity across Kotlin, Mobile TypeScript, and Backend TypeScript. All fixtures use synthetic text and do NOT constitute live partner-app verification.",
+  "cases": [
+    {
+      "id": "strong_match_full_details_uber",
+      "packageName": "com.ubercab.driver",
+      "title": "Uber Driver",
+      "body": "Est. fare ₹520 • Bengaluru Majestic → Electronic City • 18 km • 42 min",
+      "preferences": {
+        "minimumFareInr": 300,
+        "maximumFareInr": null,
+        "fareComparisonMethod": "gte",
+        "locationFilterEnabled": true,
+        "fromLocation": "Bengaluru Majestic",
+        "toLocation": "Electronic City",
+        "minimumFarePerKmInr": 20,
+        "maxDistanceKm": 25,
+        "maxDurationMin": 60,
+        "minimumOpportunityScore": 60
+      },
+      "expected": {
+        "detectedFarePaise": 52000,
+        "distanceKm": 18,
+        "durationMin": 42,
+        "farePerKmInr": 28.89,
+        "routeMatchStatus": "matched",
+        "classification": "STRONG_MATCH",
+        "shouldAlertDriver": true,
+        "scoreMin": 90,
+        "scoreMax": 100
+      }
+    },
+    {
+      "id": "good_match_no_distance_rapido",
+      "packageName": "com.rapido.rider",
+      "title": "New Ride Request",
+      "body": "Fare ₹360 • Pickup: Indiranagar • Drop: Whitefield",
+      "preferences": {
+        "minimumFareInr": 300,
+        "maximumFareInr": 800,
+        "fareComparisonMethod": "gte",
+        "locationFilterEnabled": false,
+        "fromLocation": null,
+        "toLocation": null,
+        "minimumFarePerKmInr": null,
+        "maxDistanceKm": null,
+        "maxDurationMin": null,
+        "minimumOpportunityScore": 0
+      },
+      "expected": {
+        "detectedFarePaise": 36000,
+        "distanceKm": null,
+        "durationMin": null,
+        "farePerKmInr": null,
+        "routeMatchStatus": "not_applicable",
+        "classification": "GOOD_MATCH",
+        "shouldAlertDriver": true,
+        "scoreMin": 70,
+        "scoreMax": 85
+      }
+    },
+    {
+      "id": "rejected_below_min_gt_boundary",
+      "packageName": "in.juspay.nammayatripartner",
+      "title": "Namma Yatri",
+      "body": "Trip fare ₹300 • Koramangala → MG Road • 7 km • 20 min",
+      "preferences": {
+        "minimumFareInr": 300,
+        "maximumFareInr": null,
+        "fareComparisonMethod": "gt",
+        "locationFilterEnabled": false,
+        "fromLocation": null,
+        "toLocation": null,
+        "minimumFarePerKmInr": null,
+        "maxDistanceKm": null,
+        "maxDurationMin": null,
+        "minimumOpportunityScore": 0
+      },
+      "expected": {
+        "detectedFarePaise": 30000,
+        "distanceKm": 7,
+        "durationMin": 20,
+        "farePerKmInr": 42.86,
+        "routeMatchStatus": "not_applicable",
+        "classification": "REJECTED",
+        "shouldAlertDriver": false,
+        "scoreMin": 0,
+        "scoreMax": 39
+      }
+    },
+    {
+      "id": "rejected_exceeds_max_fare_porter",
+      "packageName": "com.theporter.android.driverapp",
+      "title": "Porter Partner",
+      "body": "Est. fare Rs. 1,500 • Peenya → Hosur • 45 km",
+      "preferences": {
+        "minimumFareInr": 300,
+        "maximumFareInr": 1200,
+        "fareComparisonMethod": "gte",
+        "locationFilterEnabled": false,
+        "fromLocation": null,
+        "toLocation": null,
+        "minimumFarePerKmInr": null,
+        "maxDistanceKm": null,
+        "maxDurationMin": null,
+        "minimumOpportunityScore": 0
+      },
+      "expected": {
+        "detectedFarePaise": 150000,
+        "distanceKm": 45,
+        "durationMin": null,
+        "farePerKmInr": 33.33,
+        "routeMatchStatus": "not_applicable",
+        "classification": "REJECTED",
+        "shouldAlertDriver": false,
+        "scoreMin": 0,
+        "scoreMax": 39
+      }
+    },
+    {
+      "id": "rejected_reversed_route_ola",
+      "packageName": "com.olacabs.oladriver",
+      "title": "Ola Driver",
+      "body": "Est. fare ₹450 • Electronic City → Bengaluru Majestic • 18 km",
+      "preferences": {
+        "minimumFareInr": 300,
+        "maximumFareInr": null,
+        "fareComparisonMethod": "gte",
+        "locationFilterEnabled": true,
+        "fromLocation": "Bengaluru Majestic",
+        "toLocation": "Electronic City",
+        "minimumFarePerKmInr": null,
+        "maxDistanceKm": null,
+        "maxDurationMin": null,
+        "minimumOpportunityScore": 0
+      },
+      "expected": {
+        "detectedFarePaise": 45000,
+        "distanceKm": 18,
+        "durationMin": null,
+        "farePerKmInr": 25,
+        "routeMatchStatus": "mismatch",
+        "classification": "REJECTED",
+        "shouldAlertDriver": false,
+        "scoreMin": 0,
+        "scoreMax": 39
+      }
+    },
+    {
+      "id": "incomplete_missing_distance_when_per_km_required",
+      "packageName": "sinet.startup.inDriver",
+      "title": "inDrive Driver",
+      "body": "Offer INR 420 • MG Road → Hebbal",
+      "preferences": {
+        "minimumFareInr": 300,
+        "maximumFareInr": null,
+        "fareComparisonMethod": "gte",
+        "locationFilterEnabled": false,
+        "fromLocation": null,
+        "toLocation": null,
+        "minimumFarePerKmInr": 20,
+        "maxDistanceKm": null,
+        "maxDurationMin": null,
+        "minimumOpportunityScore": 0
+      },
+      "expected": {
+        "detectedFarePaise": 42000,
+        "distanceKm": null,
+        "durationMin": null,
+        "farePerKmInr": null,
+        "routeMatchStatus": "not_applicable",
+        "classification": "INCOMPLETE_DATA",
+        "shouldAlertDriver": false,
+        "scoreMin": 0,
+        "scoreMax": 55
+      }
+    },
+    {
+      "id": "incomplete_missing_destination_when_route_enabled",
+      "packageName": "com.ubercab.driver",
+      "title": "Uber Driver",
+      "body": "Pickup: Bengaluru Majestic • Fare ₹410",
+      "preferences": {
+        "minimumFareInr": 300,
+        "maximumFareInr": null,
+        "fareComparisonMethod": "gte",
+        "locationFilterEnabled": true,
+        "fromLocation": "Bengaluru Majestic",
+        "toLocation": "Electronic City",
+        "minimumFarePerKmInr": null,
+        "maxDistanceKm": null,
+        "maxDurationMin": null,
+        "minimumOpportunityScore": 0
+      },
+      "expected": {
+        "detectedFarePaise": 41000,
+        "distanceKm": null,
+        "durationMin": null,
+        "farePerKmInr": null,
+        "routeMatchStatus": "route_info_unavailable",
+        "classification": "INCOMPLETE_DATA",
+        "shouldAlertDriver": false,
+        "scoreMin": 0,
+        "scoreMax": 55
+      }
+    },
+    {
+      "id": "rejected_promotional_notification",
+      "packageName": "com.ubercab.driver",
+      "title": "Festive Bonus Unlocked",
+      "body": "Complete 5 trips and earn ₹500 bonus cashback today!",
+      "preferences": {
+        "minimumFareInr": 300,
+        "maximumFareInr": null,
+        "fareComparisonMethod": "gte",
+        "locationFilterEnabled": false,
+        "fromLocation": null,
+        "toLocation": null,
+        "minimumFarePerKmInr": null,
+        "maxDistanceKm": null,
+        "maxDurationMin": null,
+        "minimumOpportunityScore": 0
+      },
+      "expected": {
+        "detectedFarePaise": null,
+        "distanceKm": null,
+        "durationMin": null,
+        "farePerKmInr": null,
+        "routeMatchStatus": "not_applicable",
+        "classification": "REJECTED",
+        "shouldAlertDriver": false,
+        "scoreMin": 0,
+        "scoreMax": 0
+      }
+    },
+    {
+      "id": "needs_review_score_below_driver_minimum",
+      "packageName": "com.rapido.captain",
+      "title": "Rapido Captain",
+      "body": "Fare ₹300",
+      "preferences": {
+        "minimumFareInr": 300,
+        "maximumFareInr": null,
+        "fareComparisonMethod": "gte",
+        "locationFilterEnabled": false,
+        "fromLocation": null,
+        "toLocation": null,
+        "minimumFarePerKmInr": null,
+        "maxDistanceKm": null,
+        "maxDurationMin": null,
+        "minimumOpportunityScore": 75
+      },
+      "expected": {
+        "detectedFarePaise": 30000,
+        "distanceKm": null,
+        "durationMin": null,
+        "farePerKmInr": null,
+        "routeMatchStatus": "not_applicable",
+        "classification": "NEEDS_REVIEW",
+        "shouldAlertDriver": false,
+        "scoreMin": 40,
+        "scoreMax": 65
+      }
+    }
+  ]
+}

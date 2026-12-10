@@ -36,6 +36,7 @@ export const HomeDashboardScreen: React.FC = () => {
   const preferences = useAppStore((s) => s.preferences);
   const platforms = useAppStore((s) => s.platforms);
   const latestEligibleOpportunity = useAppStore((s) => s.latestEligibleOpportunity);
+  const opportunityAnalytics = useAppStore((s) => s.opportunityAnalytics);
   const androidPermissions = useAppStore((s) => s.androidPermissions);
   const loadingData = useAppStore((s) => s.loadingData);
   const dataError = useAppStore((s) => s.dataError);
@@ -371,7 +372,19 @@ export const HomeDashboardScreen: React.FC = () => {
         {latestEligibleOpportunity ? (
           <Card style={{ borderColor: palette.accentGreen, borderWidth: 1.5, gap: spacing.xs }}>
             <View style={styles.rowBetween}>
-              <Badge label="ELIGIBLE RIDE DETECTED" tone="success" />
+              <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                <Badge
+                  label={
+                    latestEligibleOpportunity.classification
+                      ? latestEligibleOpportunity.classification.replace(/_/g, ' ')
+                      : 'ELIGIBLE RIDE DETECTED'
+                  }
+                  tone="success"
+                />
+                {typeof latestEligibleOpportunity.score === 'number' ? (
+                  <Badge label={`SCORE ${latestEligibleOpportunity.score}/100`} tone="primary" />
+                ) : null}
+              </View>
               <Text style={[typography.h2, { color: palette.accentGreen }]}>
                 {formatInr(latestEligibleOpportunity.detectedFareInr)}
               </Text>
@@ -379,9 +392,17 @@ export const HomeDashboardScreen: React.FC = () => {
             <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>
               {latestEligibleOpportunity.platformName}
             </Text>
-            {latestEligibleOpportunity.pickupInfo ? (
+            {latestEligibleOpportunity.pickupInfo || latestEligibleOpportunity.dropInfo ? (
               <Text style={[typography.caption, { color: palette.textSecondary }]}>
-                {latestEligibleOpportunity.pickupInfo}
+                {latestEligibleOpportunity.pickupInfo ?? 'Pickup unavailable'} →{' '}
+                {latestEligibleOpportunity.dropInfo ?? 'Destination unavailable'}
+              </Text>
+            ) : null}
+            {latestEligibleOpportunity.recommendation ||
+            latestEligibleOpportunity.explanation?.recommendation ? (
+              <Text style={[typography.micro, { color: palette.textMuted }]}>
+                {latestEligibleOpportunity.recommendation ??
+                  latestEligibleOpportunity.explanation?.recommendation}
               </Text>
             ) : null}
             {latestEligibleOpportunity.packageName ? (
@@ -393,6 +414,35 @@ export const HomeDashboardScreen: React.FC = () => {
                 style={{ marginTop: spacing.xs, paddingVertical: 10 }}
               />
             ) : null}
+          </Card>
+        ) : null}
+
+        {opportunityAnalytics && opportunityAnalytics.totalDetected > 0 ? (
+          <Card style={{ gap: spacing.sm }}>
+            <View style={styles.rowBetween}>
+              <Text style={[typography.h3, { color: palette.textPrimary }]}>Smart Opportunity Stats</Text>
+              <Badge label={`AVG ${opportunityAnalytics.averageScore}/100`} tone="primary" />
+            </View>
+            <View style={styles.metricsRow}>
+              <View style={[styles.metricBox, { backgroundColor: palette.background }]}>
+                <Text style={[typography.micro, { color: palette.textMuted }]}>ELIGIBLE</Text>
+                <Text style={[typography.h3, { color: palette.accentGreen, marginTop: 2 }]}>
+                  {opportunityAnalytics.eligibleCount}
+                </Text>
+              </View>
+              <View style={[styles.metricBox, { backgroundColor: palette.background }]}>
+                <Text style={[typography.micro, { color: palette.textMuted }]}>STRONG</Text>
+                <Text style={[typography.h3, { color: palette.primary, marginTop: 2 }]}>
+                  {opportunityAnalytics.strongMatches}
+                </Text>
+              </View>
+              <View style={[styles.metricBox, { backgroundColor: palette.background }]}>
+                <Text style={[typography.micro, { color: palette.textMuted }]}>REJECTED</Text>
+                <Text style={[typography.h3, { color: palette.textSecondary, marginTop: 2 }]}>
+                  {opportunityAnalytics.rejectedCount}
+                </Text>
+              </View>
+            </View>
           </Card>
         ) : null}
 

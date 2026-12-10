@@ -2,14 +2,18 @@ import { query, withTransaction } from '../config/database';
 import { AppError } from '../utils/errors';
 import {
   computeNotificationDedupeKey,
-  evaluateFareThreshold,
-  evaluateRouteMatch,
-  extractFareFromNotificationText,
-  extractRouteLocations,
   FareComparisonMethod,
   identifyPlatform,
   validateNotificationTimestamp,
 } from '../utils/fareFilter';
+import {
+  DEFAULT_CLASSIFICATION_THRESHOLDS,
+  DEFAULT_SCORING_WEIGHTS,
+  evaluateSmartRideOpportunity,
+  normalizeScoringWeights,
+  OPPORTUNITY_ALGORITHM_VERSION,
+  ScoringWeights,
+} from '../utils/opportunityEngine';
 import { getIstAnalyticsWindows, istDateEndUtc, istDateStartUtc, toIstDateString } from '../utils/istTime';
 
 export type RideActivityStatus =
@@ -29,11 +33,17 @@ export async function getRidePreferences(userId: string) {
 
   const res = await query<{
     minimum_fare_inr: number;
+    maximum_fare_inr: number | null;
     fare_comparison_method: FareComparisonMethod;
     notification_delay_seconds: number;
     location_filter_enabled: boolean;
     from_location: string | null;
     to_location: string | null;
+    min_fare_per_km_inr: string | null;
+    max_distance_km: string | null;
+    max_duration_min: number | null;
+    min_opportunity_score: number;
+    scoring_weights: Partial<ScoringWeights> | null;
     filter_configured: boolean;
     assistant_active: boolean;
     floating_overlay_enabled: boolean;
@@ -45,9 +55,10 @@ export async function getRidePreferences(userId: string) {
     theme_mode: 'light' | 'dark' | 'system';
     updated_at: Date;
   }>(
-    `SELECT minimum_fare_inr, fare_comparison_method, notification_delay_seconds,
-            location_filter_enabled, from_location, to_location, filter_configured,
-            assistant_active, floating_overlay_enabled,
+    `SELECT minimum_fare_inr, maximum_fare_inr, fare_comparison_method, notification_delay_seconds,
+            location_filter_enabled, from_location, to_location,
+            min_fare_per_km_inr, max_distance_km, max_duration_min, min_opportunity_score, scoring_weights,
+            filter_configured, assistant_active, floating_overlay_enabled,
             sound_alerts_enabled, vibration_alerts_enabled,
             quiet_hours_enabled, quiet_hours_start, quiet_hours_end, theme_mode, updated_at
      FROM ride_preferences WHERE user_id = $1 LIMIT 1`,
@@ -57,11 +68,17 @@ export async function getRidePreferences(userId: string) {
   const row = res.rows[0];
   return {
     minimumFareInr: Number(row.minimum_fare_inr),
+    maximumFareInr: row.maximum_fare_inr !== null && row.maximum_fare_inr !== undefined ? Number(row.maximum_fare_inr) : null,
     fareComparisonMethod: (row.fare_comparison_method ?? 'gte') as FareComparisonMethod,
     notificationDelaySeconds: Number(row.notification_delay_seconds ?? 1),
     locationFilterEnabled: Boolean(row.location_filter_enabled),
     fromLocation: row.from_location ?? null,
     toLocation: row.to_location ?? null,
+    minimumFarePerKmInr: row.min_fare_per_km_inr !== null && row.min_fare_per_km_inr !== undefined ? Number(row.min_fare_per_km_inr) : null,
+    maxDistanceKm: row.max_distance_km !== null && row.max_distance_km !== undefined ? Number(row.max_distance_km) : null,
+    maxDurationMin: row.max_duration_min !== null && row.max_duration_min !== undefined ? Number(row.max_duration_min) : null,
+    minimumOpportunityScore: Number(row.min_opportunity_score ?? 0),
+    scoringWeights: normalizeScoringWeights(row.scoring_weights),
     filterConfigured: Boolean(row.filter_configured),
     assistantActive: Boolean(row.assistant_active),
     floatingOverlayEnabled: Boolean(row.floating_overlay_enabled),
@@ -79,11 +96,17 @@ export async function updateRidePreferences(
   userId: string,
   updates: {
     minimumFareInr?: number;
+    maximumFareInr?: number | null;
     fareComparisonMethod?: FareComparisonMethod;
     notificationDelaySeconds?: number;
     locationFilterEnabled?: boolean;
     fromLocation?: string | null;
     toLocation?: string | null;
+    minimumFarePerKmInr?: number | null;
+    maxDistanceKm?: number | null;
+    maxDurationMin?: number | null;
+    minimumOpportunityScore?: number;
+    scoringWeights?: Partial<ScoringWeights>;
     filterConfigured?: boolean;
     assistantActive?: boolean;
     floatingOverlayEnabled?: boolean;
@@ -98,11 +121,20 @@ export async function updateRidePreferences(
   const current = await getRidePreferences(userId);
   const next = {
     minimumFareInr: updates.minimumFareInr ?? current.minimumFareInr,
+    maximumFareInr: updates.maximumFareInr !== undefined ? updates.maximumFareInr : current.maximumFareInr,
     fareComparisonMethod: updates.fareComparisonMethod ?? current.fareComparisonMethod,
     notificationDelaySeconds: updates.notificationDelaySeconds ?? current.notificationDelaySeconds,
     locationFilterEnabled: updates.locationFilterEnabled ?? current.locationFilterEnabled,
     fromLocation: updates.fromLocation !== undefined ? updates.fromLocation : current.fromLocation,
     toLocation: updates.toLocation !== undefined ? updates.toLocation : current.toLocation,
+    minimumFarePerKmInr:
+      updates.minimumFarePerKmInr !== undefined ? updates.minimumFarePerKmInr : current.minimumFarePerKmInr,
+    maxDistanceKm: updates.maxDistanceKm !== undefined ? updates.maxDistanceKm : current.maxDistanceKm,
+    maxDurationMin: updates.maxDurationMin !== undefined ? updates.maxDurationMin : current.maxDurationMin,
+    minimumOpportunityScore: updates.minimumOpportunityScore ?? current.minimumOpportunityScore,
+    scoringWeights: updates.scoringWeights
+      ? normalizeScoringWeights(updates.scoringWeights)
+      : current.scoringWeights,
     filterConfigured: updates.filterConfigured ?? current.filterConfigured,
     assistantActive: updates.assistantActive ?? current.assistantActive,
     floatingOverlayEnabled: updates.floatingOverlayEnabled ?? current.floatingOverlayEnabled,
@@ -114,32 +146,52 @@ export async function updateRidePreferences(
     themeMode: updates.themeMode ?? current.themeMode,
   };
 
+  if (next.maximumFareInr !== null && next.maximumFareInr < next.minimumFareInr) {
+    throw new AppError(
+      'Maximum fare cannot be lower than your configured minimum fare.',
+      400,
+      'INVALID_FARE_RANGE'
+    );
+  }
+
   await query(
     `UPDATE ride_preferences
      SET minimum_fare_inr = $1,
-         fare_comparison_method = $2,
-         notification_delay_seconds = $3,
-         location_filter_enabled = $4,
-         from_location = $5,
-         to_location = $6,
-         filter_configured = $7,
-         assistant_active = $8,
-         floating_overlay_enabled = $9,
-         sound_alerts_enabled = $10,
-         vibration_alerts_enabled = $11,
-         quiet_hours_enabled = $12,
-         quiet_hours_start = $13,
-         quiet_hours_end = $14,
-         theme_mode = $15,
+         maximum_fare_inr = $2,
+         fare_comparison_method = $3,
+         notification_delay_seconds = $4,
+         location_filter_enabled = $5,
+         from_location = $6,
+         to_location = $7,
+         min_fare_per_km_inr = $8,
+         max_distance_km = $9,
+         max_duration_min = $10,
+         min_opportunity_score = $11,
+         scoring_weights = $12::jsonb,
+         filter_configured = $13,
+         assistant_active = $14,
+         floating_overlay_enabled = $15,
+         sound_alerts_enabled = $16,
+         vibration_alerts_enabled = $17,
+         quiet_hours_enabled = $18,
+         quiet_hours_start = $19,
+         quiet_hours_end = $20,
+         theme_mode = $21,
          updated_at = NOW()
-     WHERE user_id = $16`,
+     WHERE user_id = $22`,
     [
       next.minimumFareInr,
+      next.maximumFareInr,
       next.fareComparisonMethod,
       next.notificationDelaySeconds,
       next.locationFilterEnabled,
       next.fromLocation,
       next.toLocation,
+      next.minimumFarePerKmInr,
+      next.maxDistanceKm,
+      next.maxDurationMin,
+      next.minimumOpportunityScore,
+      JSON.stringify(next.scoringWeights),
       next.filterConfigured,
       next.assistantActive,
       next.floatingOverlayEnabled,
@@ -276,7 +328,7 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
     );
   }
 
-  // 2. Identify platform transparently
+  // 2. Identify platform & evaluate using canonical Phase 3 Smart Opportunity Engine
   const identified = identifyPlatform({
     packageName: input.packageName,
     platformSlug: input.platformSlug,
@@ -286,75 +338,79 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
   const resolvedSlug = identified?.slug ?? input.platformSlug ?? null;
   const resolvedPlatformName = identified?.name ?? input.platformName ?? 'Unknown Ride App';
 
-  // 3. Determine fare either from explicit numeric input or by parsing permitted notification text
-  let fareInr: number | null =
-    input.detectedFareInr !== undefined ? input.detectedFareInr : null;
-
-  if (fareInr === null) {
-    const extracted = extractFareFromNotificationText(input.rawTitle, input.rawBody);
-    if (!extracted.valid || extracted.fareInr === null) {
-      return {
-        accepted: false,
-        duplicate: false,
-        reason: extracted.reason ?? 'INVALID_NOTIFICATION_FORMAT',
-        platformName: resolvedPlatformName,
-        platformSlug: resolvedSlug,
-        notificationFormatVerified: false,
-        isEligible: false,
-        shouldAlertDriver: false,
-      };
-    }
-    fareInr = extracted.fareInr;
-  }
-
   const prefs = await getRidePreferences(userId);
-  const evalResult = evaluateFareThreshold(fareInr, prefs.minimumFareInr, prefs.fareComparisonMethod);
-  if (!evalResult.valid || evalResult.detectedFareInr === null) {
+  const evaluated = evaluateSmartRideOpportunity(
+    {
+      packageName: input.packageName ?? identified?.packageName ?? null,
+      platformSlug: resolvedSlug,
+      platformName: resolvedPlatformName,
+      title: input.rawTitle ?? null,
+      body: input.rawBody ?? null,
+      explicitFareInr: input.detectedFareInr ?? null,
+      pickupInfo: input.pickupInfo ?? null,
+      dropInfo: input.dropInfo ?? null,
+      estimatedDistanceKm: input.estimatedDistanceKm ?? null,
+      estimatedDurationMin: input.estimatedDurationMin ?? null,
+      notificationTimestamp: tsCheck.timestamp.toISOString(),
+    },
+    {
+      minimumFareInr: prefs.minimumFareInr,
+      maximumFareInr: prefs.maximumFareInr,
+      fareComparisonMethod: prefs.fareComparisonMethod,
+      locationFilterEnabled: prefs.locationFilterEnabled,
+      fromLocation: prefs.fromLocation,
+      toLocation: prefs.toLocation,
+      minimumFarePerKmInr: prefs.minimumFarePerKmInr,
+      maxDistanceKm: prefs.maxDistanceKm,
+      maxDurationMin: prefs.maxDurationMin,
+      minimumOpportunityScore: prefs.minimumOpportunityScore,
+      scoringWeights: prefs.scoringWeights,
+    }
+  );
+
+  if (evaluated.detectedFareInr === null || evaluated.detectedFarePaise === null) {
     return {
       accepted: false,
       duplicate: false,
-      reason: evalResult.reason,
+      reason:
+        evaluated.parsingStatus === 'promotional_notification'
+          ? 'NON_RIDE_PROMO_OR_SUMMARY_NOTIFICATION'
+          : evaluated.parsingStatus === 'invalid_fare'
+            ? 'INVALID_FARE_VALUE'
+            : 'NO_VALID_FARE_FOUND',
       platformName: resolvedPlatformName,
       platformSlug: resolvedSlug,
       notificationFormatVerified: false,
       isEligible: false,
       shouldAlertDriver: false,
       appliedComparisonMethod: prefs.fareComparisonMethod,
-      routeMatchStatus: 'not_applicable' as const,
+      routeMatchStatus: evaluated.routeMatchStatus,
       notificationDelaySeconds: prefs.notificationDelaySeconds,
+      parsingStatus: evaluated.parsingStatus,
+      score: evaluated.score,
+      classification: evaluated.classification,
+      algorithmVersion: evaluated.algorithmVersion,
+      explanation: evaluated.explanation,
     };
   }
 
-  const extractedRoute =
-    !input.pickupInfo?.trim() || !input.dropInfo?.trim()
-      ? extractRouteLocations(input.rawTitle, input.rawBody)
-      : { pickupLocation: null, destinationLocation: null };
-  const normalizedPickup = input.pickupInfo?.trim() || extractedRoute.pickupLocation || null;
-  const normalizedDrop = input.dropInfo?.trim() || extractedRoute.destinationLocation || null;
-
-  const routeEval = evaluateRouteMatch({
-    locationFilterEnabled: prefs.locationFilterEnabled,
-    fromLocation: prefs.fromLocation,
-    toLocation: prefs.toLocation,
-    pickupInfo: normalizedPickup,
-    dropInfo: normalizedDrop,
-    rawText: `${input.rawTitle ?? ''} ${input.rawBody ?? ''}`.trim(),
-  });
-  const finalEligible = evalResult.isEligible && routeEval.passes;
+  const normalizedPickup = evaluated.pickupLocation;
+  const normalizedDrop = evaluated.destinationLocation;
+  const finalEligible = evaluated.isEligible;
 
   const dedupeKey =
     input.dedupeKey ??
     computeNotificationDedupeKey({
       platformKey: resolvedSlug ?? resolvedPlatformName,
-      detectedFareInr: evalResult.detectedFareInr,
+      detectedFareInr: evaluated.detectedFareInr,
       pickupInfo: normalizedPickup,
       timestampMs: tsCheck.timestamp.getTime(),
     });
 
   return withTransaction(async (client) => {
     // 4. Duplicate notification detection
-    const dupRes = await client.query<{ id: string; is_eligible: boolean }>(
-      `SELECT id, is_eligible FROM ride_notifications
+    const dupRes = await client.query<{ id: string; is_eligible: boolean; opportunity_score: number | null }>(
+      `SELECT id, is_eligible, opportunity_score FROM ride_notifications
        WHERE user_id = $1 AND dedupe_key = $2
        LIMIT 1`,
       [userId, dedupeKey]
@@ -368,10 +424,14 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
         platformName: resolvedPlatformName,
         platformSlug: resolvedSlug,
         notificationFormatVerified: false,
-        detectedFareInr: evalResult.detectedFareInr,
+        detectedFareInr: evaluated.detectedFareInr,
+        detectedFarePaise: evaluated.detectedFarePaise,
         appliedMinimumFareInr: prefs.minimumFareInr,
         isEligible: dupRes.rows[0].is_eligible,
         shouldAlertDriver: false,
+        classification: 'DUPLICATE' as const,
+        score: dupRes.rows[0].opportunity_score ?? 0,
+        algorithmVersion: evaluated.algorithmVersion,
         reason: 'DUPLICATE_NOTIFICATION_SUPPRESSED',
       };
     }
@@ -390,22 +450,14 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
       ? 'eligible_alerted'
       : 'filtered_below_min';
 
-    const hasFullRoute = Boolean(normalizedPickup && normalizedDrop);
-    const parsingStatus =
-      routeEval.status === 'route_info_unavailable'
-        ? 'incomplete_notification'
-        : hasFullRoute || !prefs.locationFilterEnabled
-          ? 'valid_ride_opportunity'
-          : 'incomplete_notification';
-    const extractionConfidence = hasFullRoute ? 0.9 : normalizedPickup || normalizedDrop ? 0.75 : 0.6;
-
     const notifRes = await client.query<{ id: string; received_at: Date }>(
       `INSERT INTO ride_notifications
         (user_id, platform_id, platform_name, source_type, dedupe_key, detected_fare_inr,
-         applied_min_fare_inr, applied_comparison_method, route_match_status, is_eligible,
-         pickup_info, drop_info, estimated_distance_km, estimated_duration_min, raw_title,
-         notification_timestamp, extraction_confidence, parsing_status)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18)
+         detected_fare_paise, applied_min_fare_inr, applied_comparison_method, route_match_status,
+         is_eligible, pickup_info, drop_info, estimated_distance_km, estimated_duration_min,
+         fare_per_km_inr, raw_title, notification_timestamp, extraction_confidence, parsing_status,
+         opportunity_score, classification, algorithm_version, scoring_explanation, processing_status)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24::jsonb, $25)
        RETURNING id, received_at`,
       [
         userId,
@@ -413,19 +465,26 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
         resolvedPlatformName,
         input.sourceType ?? 'notification_listener',
         dedupeKey,
-        evalResult.detectedFareInr,
+        evaluated.detectedFareInr,
+        evaluated.detectedFarePaise,
         prefs.minimumFareInr,
         prefs.fareComparisonMethod,
-        routeEval.status,
+        evaluated.routeMatchStatus,
         finalEligible,
         normalizedPickup,
         normalizedDrop,
-        input.estimatedDistanceKm ?? null,
-        input.estimatedDurationMin ?? null,
-        input.rawTitle ?? null,
+        evaluated.distanceKm,
+        evaluated.durationMin,
+        evaluated.farePerKmInr,
+        null, // Privacy-minimized: never store raw notification titles/text unnecessarily
         tsCheck.timestamp,
-        extractionConfidence,
-        parsingStatus,
+        evaluated.extractionConfidence,
+        evaluated.parsingStatus,
+        evaluated.score,
+        evaluated.classification,
+        evaluated.algorithmVersion,
+        JSON.stringify(evaluated.explanation),
+        evaluated.processingStatus,
       ]
     );
 
@@ -441,13 +500,49 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
         notifRes.rows[0].id,
         platformId,
         resolvedPlatformName,
-        evalResult.detectedFareInr,
+        evaluated.detectedFareInr,
         activityStatus,
         normalizedPickup,
         normalizedDrop,
-        input.estimatedDistanceKm ?? null,
-        input.estimatedDurationMin ?? null,
+        evaluated.distanceKm,
+        evaluated.durationMin,
         istDateStr,
+        tsCheck.timestamp,
+      ]
+    );
+
+    const oppRes = await client.query<{ id: string; detected_at: Date }>(
+      `INSERT INTO ride_opportunities
+        (user_id, notification_id, activity_id, platform_id, platform_slug, platform_name,
+         dedupe_fingerprint, detected_fare_paise, currency, pickup_area, destination_area,
+         distance_km, duration_min, fare_per_km_inr, extraction_confidence, parsing_status,
+         route_match_status, opportunity_score, classification, is_eligible, processing_status,
+         algorithm_version, scoring_explanation, notification_timestamp)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'INR', $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22::jsonb, $23)
+       RETURNING id, detected_at`,
+      [
+        userId,
+        notifRes.rows[0].id,
+        actRes.rows[0].id,
+        platformId,
+        evaluated.platformSlug,
+        resolvedPlatformName,
+        dedupeKey,
+        evaluated.detectedFarePaise,
+        normalizedPickup ? normalizedPickup.slice(0, 120) : null,
+        normalizedDrop ? normalizedDrop.slice(0, 120) : null,
+        evaluated.distanceKm,
+        evaluated.durationMin,
+        evaluated.farePerKmInr,
+        evaluated.extractionConfidence,
+        evaluated.parsingStatus,
+        evaluated.routeMatchStatus,
+        evaluated.score,
+        evaluated.classification,
+        finalEligible,
+        evaluated.processingStatus,
+        evaluated.algorithmVersion,
+        JSON.stringify(evaluated.explanation),
         tsCheck.timestamp,
       ]
     );
@@ -467,9 +562,15 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
          VALUES ($1, 'local_eligible_alert', $2, $3, 'delivered', $4::jsonb)`,
         [
           userId,
-          `Eligible Ride: ₹${evalResult.detectedFareInr} on ${resolvedPlatformName}`,
-          `Meets your ₹${prefs.minimumFareInr} fare filter. Review and accept manually in ${resolvedPlatformName}.`,
-          JSON.stringify({ activityId: actRes.rows[0].id, fareInr: evalResult.detectedFareInr }),
+          `Eligible Ride: ₹${evaluated.detectedFareInr} on ${resolvedPlatformName} (${evaluated.score}/100)`,
+          `Classification: ${evaluated.classification}. Review and accept manually in ${resolvedPlatformName}.`,
+          JSON.stringify({
+            activityId: actRes.rows[0].id,
+            opportunityId: oppRes.rows[0].id,
+            farePaise: evaluated.detectedFarePaise,
+            score: evaluated.score,
+            classification: evaluated.classification,
+          }),
         ]
       );
     }
@@ -477,25 +578,36 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
     return {
       accepted: true,
       duplicate: false,
+      opportunityId: oppRes.rows[0].id,
       notificationId: notifRes.rows[0].id,
       activityId: actRes.rows[0].id,
       platformName: resolvedPlatformName,
-      platformSlug: resolvedSlug,
+      platformSlug: evaluated.platformSlug,
       notificationFormatVerified: false,
-      detectedFareInr: evalResult.detectedFareInr,
+      detectedFareInr: evaluated.detectedFareInr,
+      detectedFarePaise: evaluated.detectedFarePaise,
       pickupInfo: normalizedPickup,
       dropInfo: normalizedDrop,
-      extractionConfidence,
-      parsingStatus,
+      distanceKm: evaluated.distanceKm,
+      durationMin: evaluated.durationMin,
+      farePerKmInr: evaluated.farePerKmInr,
+      extractionConfidence: evaluated.extractionConfidence,
+      parsingStatus: evaluated.parsingStatus,
       appliedMinimumFareInr: prefs.minimumFareInr,
       appliedComparisonMethod: prefs.fareComparisonMethod,
-      routeMatchStatus: routeEval.status,
+      routeMatchStatus: evaluated.routeMatchStatus,
       notificationDelaySeconds: prefs.notificationDelaySeconds,
+      score: evaluated.score,
+      classification: evaluated.classification,
+      processingStatus: evaluated.processingStatus,
+      algorithmVersion: evaluated.algorithmVersion,
+      explanation: evaluated.explanation,
       isEligible: finalEligible,
       shouldAlertDriver: finalEligible,
       status: activityStatus,
       activityDateIst: istDateStr,
       receivedAt: new Date(notifRes.rows[0].received_at).toISOString(),
+      detectedAt: new Date(oppRes.rows[0].detected_at).toISOString(),
     };
   }, { userId, role: 'driver' });
 }
@@ -745,5 +857,333 @@ export async function getDriverAnalytics(userId: string, referenceNow: Date = ne
     })),
     earningsDisclaimer:
       'Earnings are calculated strictly from rides explicitly confirmed completed by the driver or verified sources. RideAssist never fabricates earnings.',
+  };
+}
+
+export async function listRideOpportunities(
+  userId: string,
+  options: {
+    platform?: string;
+    classification?: string;
+    fromDate?: string;
+    toDate?: string;
+    minFare?: number;
+    maxFare?: number;
+    minScore?: number;
+    maxScore?: number;
+    sortBy?: 'detected_at' | 'score';
+    page?: number;
+    limit?: number;
+  }
+) {
+  const page = Math.max(1, Number.isFinite(options.page) ? Number(options.page) : 1);
+  const limit = Math.min(Math.max(1, Number.isFinite(options.limit) ? Number(options.limit) : 20), 100);
+  const offset = (page - 1) * limit;
+
+  const clauses: string[] = ['user_id = $1'];
+  const params: unknown[] = [userId];
+
+  if (options.platform && options.platform !== 'all') {
+    params.push(options.platform.trim().toLowerCase());
+    clauses.push(`(LOWER(platform_slug) = $${params.length} OR LOWER(platform_name) LIKE '%' || $${params.length} || '%')`);
+  }
+  if (options.classification && options.classification !== 'all') {
+    params.push(options.classification.trim().toUpperCase());
+    clauses.push(`classification = $${params.length}`);
+  }
+  if (options.fromDate && /^\d{4}-\d{2}-\d{2}$/.test(options.fromDate)) {
+    params.push(istDateStartUtc(options.fromDate));
+    clauses.push(`detected_at >= $${params.length}`);
+  }
+  if (options.toDate && /^\d{4}-\d{2}-\d{2}$/.test(options.toDate)) {
+    params.push(istDateEndUtc(options.toDate));
+    clauses.push(`detected_at <= $${params.length}`);
+  }
+  if (options.minFare !== undefined && Number.isFinite(options.minFare) && options.minFare >= 0) {
+    params.push(Math.round(options.minFare * 100));
+    clauses.push(`detected_fare_paise >= $${params.length}`);
+  }
+  if (options.maxFare !== undefined && Number.isFinite(options.maxFare) && options.maxFare >= 0) {
+    params.push(Math.round(options.maxFare * 100));
+    clauses.push(`detected_fare_paise <= $${params.length}`);
+  }
+  if (options.minScore !== undefined && Number.isFinite(options.minScore)) {
+    params.push(Math.max(0, Math.min(100, Math.round(options.minScore))));
+    clauses.push(`opportunity_score >= $${params.length}`);
+  }
+  if (options.maxScore !== undefined && Number.isFinite(options.maxScore)) {
+    params.push(Math.max(0, Math.min(100, Math.round(options.maxScore))));
+    clauses.push(`opportunity_score <= $${params.length}`);
+  }
+
+  const whereSql = clauses.join(' AND ');
+  const orderSql =
+    options.sortBy === 'score'
+      ? 'opportunity_score DESC, detected_fare_paise DESC, detected_at DESC'
+      : 'detected_at DESC';
+
+  const countRes = await query<{ count: string }>(
+    `SELECT COUNT(*)::text AS count FROM ride_opportunities WHERE ${whereSql}`,
+    params
+  );
+  const total = Number(countRes.rows[0]?.count ?? 0);
+
+  const pageParams = [...params, limit, offset];
+  const res = await query<{
+    id: string;
+    activity_id: string | null;
+    platform_slug: string;
+    platform_name: string;
+    detected_fare_paise: number;
+    currency: string;
+    pickup_area: string | null;
+    destination_area: string | null;
+    distance_km: string | null;
+    duration_min: number | null;
+    fare_per_km_inr: string | null;
+    extraction_confidence: string;
+    parsing_status: string;
+    route_match_status: string;
+    opportunity_score: number;
+    classification: string;
+    is_eligible: boolean;
+    processing_status: string;
+    algorithm_version: string;
+    scoring_explanation: Record<string, unknown>;
+    notification_timestamp: Date;
+    detected_at: Date;
+  }>(
+    `SELECT id, activity_id, platform_slug, platform_name, detected_fare_paise, currency,
+            pickup_area, destination_area, distance_km, duration_min, fare_per_km_inr,
+            extraction_confidence, parsing_status, route_match_status, opportunity_score,
+            classification, is_eligible, processing_status, algorithm_version,
+            scoring_explanation, notification_timestamp, detected_at
+     FROM ride_opportunities
+     WHERE ${whereSql}
+     ORDER BY ${orderSql}
+     LIMIT $${pageParams.length - 1} OFFSET $${pageParams.length}`,
+    pageParams
+  );
+
+  return {
+    items: res.rows.map((r) => ({
+      id: r.id,
+      activityId: r.activity_id,
+      platformSlug: r.platform_slug,
+      platformName: r.platform_name,
+      detectedFarePaise: Number(r.detected_fare_paise),
+      detectedFareInr: Number(r.detected_fare_paise) / 100,
+      currency: r.currency,
+      pickupLocation: r.pickup_area,
+      destinationLocation: r.destination_area,
+      distanceKm: r.distance_km !== null ? Number(r.distance_km) : null,
+      durationMin: r.duration_min !== null ? Number(r.duration_min) : null,
+      farePerKmInr: r.fare_per_km_inr !== null ? Number(r.fare_per_km_inr) : null,
+      extractionConfidence: Number(r.extraction_confidence),
+      parsingStatus: r.parsing_status,
+      routeMatchStatus: r.route_match_status,
+      score: Number(r.opportunity_score),
+      classification: r.classification,
+      isEligible: Boolean(r.is_eligible),
+      processingStatus: r.processing_status,
+      algorithmVersion: r.algorithm_version,
+      explanation: r.scoring_explanation ?? {},
+      notificationTimestamp: new Date(r.notification_timestamp).toISOString(),
+      detectedAt: new Date(r.detected_at).toISOString(),
+    })),
+    pagination: {
+      page,
+      limit,
+      total,
+      hasMore: offset + res.rows.length < total,
+    },
+  };
+}
+
+export async function getRideOpportunityDetail(userId: string, opportunityId: string) {
+  const res = await query<{
+    id: string;
+    activity_id: string | null;
+    platform_slug: string;
+    platform_name: string;
+    detected_fare_paise: number;
+    currency: string;
+    pickup_area: string | null;
+    destination_area: string | null;
+    distance_km: string | null;
+    duration_min: number | null;
+    fare_per_km_inr: string | null;
+    extraction_confidence: string;
+    parsing_status: string;
+    route_match_status: string;
+    opportunity_score: number;
+    classification: string;
+    is_eligible: boolean;
+    processing_status: string;
+    algorithm_version: string;
+    scoring_explanation: Record<string, unknown>;
+    notification_timestamp: Date;
+    detected_at: Date;
+  }>(
+    `SELECT id, activity_id, platform_slug, platform_name, detected_fare_paise, currency,
+            pickup_area, destination_area, distance_km, duration_min, fare_per_km_inr,
+            extraction_confidence, parsing_status, route_match_status, opportunity_score,
+            classification, is_eligible, processing_status, algorithm_version,
+            scoring_explanation, notification_timestamp, detected_at
+     FROM ride_opportunities
+     WHERE id = $1 AND user_id = $2
+     LIMIT 1`,
+    [opportunityId, userId]
+  );
+
+  const r = res.rows[0];
+  if (!r) {
+    throw new AppError('Ride opportunity not found for this account.', 404, 'OPPORTUNITY_NOT_FOUND');
+  }
+
+  return {
+    id: r.id,
+    activityId: r.activity_id,
+    platformSlug: r.platform_slug,
+    platformName: r.platform_name,
+    detectedFarePaise: Number(r.detected_fare_paise),
+    detectedFareInr: Number(r.detected_fare_paise) / 100,
+    currency: r.currency,
+    pickupLocation: r.pickup_area,
+    destinationLocation: r.destination_area,
+    distanceKm: r.distance_km !== null ? Number(r.distance_km) : null,
+    durationMin: r.duration_min !== null ? Number(r.duration_min) : null,
+    farePerKmInr: r.fare_per_km_inr !== null ? Number(r.fare_per_km_inr) : null,
+    extractionConfidence: Number(r.extraction_confidence),
+    parsingStatus: r.parsing_status,
+    routeMatchStatus: r.route_match_status,
+    score: Number(r.opportunity_score),
+    classification: r.classification,
+    isEligible: Boolean(r.is_eligible),
+    processingStatus: r.processing_status,
+    algorithmVersion: r.algorithm_version,
+    explanation: r.scoring_explanation ?? {},
+    notificationTimestamp: new Date(r.notification_timestamp).toISOString(),
+    detectedAt: new Date(r.detected_at).toISOString(),
+  };
+}
+
+export async function getOpportunityAnalytics(userId: string) {
+  const res = await query<{
+    platform_slug: string;
+    platform_name: string;
+    detected_fare_paise: number;
+    opportunity_score: number;
+    classification: string;
+    is_eligible: boolean;
+  }>(
+    `SELECT platform_slug, platform_name, detected_fare_paise, opportunity_score, classification, is_eligible
+     FROM ride_opportunities
+     WHERE user_id = $1
+     ORDER BY detected_at DESC
+     LIMIT 2000`,
+    [userId]
+  );
+
+  const rows = res.rows;
+  const totalDetected = rows.length;
+  const eligibleCount = rows.filter((r) => r.is_eligible).length;
+  const rejectedCount = rows.filter((r) => r.classification === 'REJECTED').length;
+  const strongMatches = rows.filter((r) => r.classification === 'STRONG_MATCH').length;
+  const goodMatches = rows.filter((r) => r.classification === 'GOOD_MATCH').length;
+  const lowMatches = rows.filter((r) => r.classification === 'LOW_MATCH').length;
+  const needsReviewCount = rows.filter((r) => r.classification === 'NEEDS_REVIEW').length;
+  const incompleteDataCount = rows.filter((r) => r.classification === 'INCOMPLETE_DATA').length;
+
+  const avgFareInr =
+    totalDetected > 0
+      ? Math.round(
+          (rows.reduce((sum, r) => sum + Number(r.detected_fare_paise), 0) / totalDetected)
+        ) / 100
+      : 0;
+  const avgScore =
+    totalDetected > 0
+      ? Math.round(rows.reduce((sum, r) => sum + Number(r.opportunity_score), 0) / totalDetected)
+      : 0;
+
+  const scoreDistribution = {
+    '0_39': rows.filter((r) => Number(r.opportunity_score) < 40).length,
+    '40_59': rows.filter((r) => Number(r.opportunity_score) >= 40 && Number(r.opportunity_score) < 60).length,
+    '60_79': rows.filter((r) => Number(r.opportunity_score) >= 60 && Number(r.opportunity_score) < 80).length,
+    '80_100': rows.filter((r) => Number(r.opportunity_score) >= 80).length,
+  };
+
+  const platformMap = new Map<
+    string,
+    { platformSlug: string; platformName: string; total: number; eligible: number; strongMatches: number; farePaiseSum: number; scoreSum: number }
+  >();
+  for (const r of rows) {
+    const entry = platformMap.get(r.platform_slug) ?? {
+      platformSlug: r.platform_slug,
+      platformName: r.platform_name,
+      total: 0,
+      eligible: 0,
+      strongMatches: 0,
+      farePaiseSum: 0,
+      scoreSum: 0,
+    };
+    entry.total += 1;
+    if (r.is_eligible) entry.eligible += 1;
+    if (r.classification === 'STRONG_MATCH') entry.strongMatches += 1;
+    entry.farePaiseSum += Number(r.detected_fare_paise);
+    entry.scoreSum += Number(r.opportunity_score);
+    platformMap.set(r.platform_slug, entry);
+  }
+
+  return {
+    algorithmVersion: OPPORTUNITY_ALGORITHM_VERSION,
+    totalDetected,
+    eligibleCount,
+    rejectedCount,
+    strongMatches,
+    goodMatches,
+    lowMatches,
+    needsReviewCount,
+    incompleteDataCount,
+    averageFareInr: avgFareInr,
+    averageScore: avgScore,
+    scoreDistribution,
+    byPlatform: Array.from(platformMap.values()).map((p) => ({
+      platformSlug: p.platformSlug,
+      platformName: p.platformName,
+      total: p.total,
+      eligible: p.eligible,
+      strongMatches: p.strongMatches,
+      averageFareInr: Math.round(p.farePaiseSum / p.total) / 100,
+      averageScore: Math.round(p.scoreSum / p.total),
+    })),
+    outcomeDisclaimer:
+      'These metrics reflect detected ride opportunities evaluated from permitted notifications — NOT confirmed accepted or completed rides.',
+  };
+}
+
+export async function getDriverSmartDiagnostics(userId: string) {
+  const res = await query<{ parsing_status: string; classification: string }>(
+    `SELECT parsing_status, classification FROM ride_opportunities WHERE user_id = $1 LIMIT 1000`,
+    [userId]
+  );
+
+  const byClassification: Record<string, number> = {};
+  const byParsingStatus: Record<string, number> = {};
+  for (const r of res.rows) {
+    byClassification[r.classification] = (byClassification[r.classification] ?? 0) + 1;
+    byParsingStatus[r.parsing_status] = (byParsingStatus[r.parsing_status] ?? 0) + 1;
+  }
+
+  return {
+    algorithmVersion: OPPORTUNITY_ALGORITHM_VERSION,
+    defaultWeights: DEFAULT_SCORING_WEIGHTS,
+    classificationThresholds: DEFAULT_CLASSIFICATION_THRESHOLDS,
+    totalEvaluated: res.rows.length,
+    byClassification,
+    byParsingStatus,
+    authorizedAutoAcceptanceAvailable: false,
+    safetyDisclosure:
+      'RideAssist evaluates permitted notifications and alerts drivers. Automatic acceptance requires an authorized partner API and is strictly disabled.',
   };
 }

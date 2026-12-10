@@ -28,11 +28,16 @@ interface RideAssistNativeModuleSpec {
   getCurrentLocationName(): Promise<string>;
   syncAssistantConfig(config: {
     minimumFareInr: number;
+    maximumFareInr?: number | null;
     fareComparisonMethod: 'gte' | 'gt' | 'eq';
     notificationDelaySeconds: number;
     locationFilterEnabled: boolean;
     fromLocation: string | null;
     toLocation: string | null;
+    minimumFarePerKmInr?: number | null;
+    maxDistanceKm?: number | null;
+    maxDurationMin?: number | null;
+    minimumOpportunityScore?: number;
     filterConfigured: boolean;
     assistantActive: boolean;
     floatingOverlayEnabled: boolean;
@@ -182,11 +187,16 @@ export const RideAssistNative = {
 
   async syncAssistantConfig(config: {
     minimumFareInr: number;
+    maximumFareInr?: number | null;
     fareComparisonMethod: 'gte' | 'gt' | 'eq';
     notificationDelaySeconds: number;
     locationFilterEnabled: boolean;
     fromLocation: string | null;
     toLocation: string | null;
+    minimumFarePerKmInr?: number | null;
+    maxDistanceKm?: number | null;
+    maxDurationMin?: number | null;
+    minimumOpportunityScore?: number;
     filterConfigured: boolean;
     assistantActive: boolean;
     floatingOverlayEnabled: boolean;
