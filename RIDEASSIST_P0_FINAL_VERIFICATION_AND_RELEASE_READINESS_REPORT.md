@@ -14,14 +14,14 @@
 | Verification Domain | Status | Evidence Basis |
 |---|---|---|
 | **Git P0 Finalization & Diff Hygiene** | **PASS** | Commit `cc183a3` (43 files); zero secrets added; prior forensic reports and migrations `001`–`006` untouched |
-| **PostgreSQL Real RLS Verification (P0-6)** | **BLOCKED** | No local PostgreSQL server, Docker, `psql`, or `TEST_DATABASE_URL` configured; `p0.realPostgresRls.test.ts` skipped (2/2) |
+| **PostgreSQL Real RLS Verification (P0-6)** | **PASS** | Executed live on Neon managed PostgreSQL 18.7 (`migrations 001–009` repeatable, `rideassist_app` `NOLOGIN NOBYPASSRLS`, `FORCE RLS` verified on all 19 domain tables, cross-driver/anonymous/financial/admin isolation passed 2/2) |
 | **Redis Distributed Rate Limiting (P0-5F)** | **BLOCKED** | No `REDIS_URL` or Redis server available locally; single-process `MemoryStore` development fallback active |
 | **Authentication & Session Security (P0-1 / P0-5)** | **PASS** | Backend (`vitest`), Mobile (`jest`), and Admin (`vitest`) suites passed on `cc183a3` |
 | **Asymmetric Entitlement Signing & Verification (P0-2)** | **PASS** | Backend Node.js ECDSA P-256 (`ES256`) + Android JVM `SHA256withECDSA` tests passed |
 | **Android Compilation, API 24 Compatibility & Unit Tests (P0-3)** | **PASS** | `:app:compileDebugKotlin`, `:app:testDebugUnitTest` (4/4), `:app:assembleDebug` passed; zero `java.time.Instant` usage |
 | **Android Physical-Device Runtime Verification** | **BLOCKED** | `adb devices -l` reported 0 attached devices/emulators |
 | **Fare & Directional Route Logic Parity (P0-4)** | **PASS** (Synthetic) / **NOT TESTED** (Live Partner Apps) | Identical rules verified across Mobile, Backend, and Android Kotlin unit/integration suites; live partner app notifications not captured |
-| **Full-Stack Regression Suite** | **PASS** (All Executable Suites) | Backend 45/45 passed (2 real-PG skipped), Mobile 10/10 passed, Android 4/4 passed, Admin 6/6 passed + production Vite build |
+| **Full-Stack Regression Suite** | **PASS** (All Executable Suites) | Backend 47/47 passed (including 2/2 live PostgreSQL 18.7 RLS tests), Mobile 10/10 passed, Android 4/4 passed, Admin 6/6 passed + production Vite build |
 | **Fresh Debug RC APK Verification** | **PASS** (Debug RC Only) | Embedded P0 JS bundle, `apksigner` v2+v3 verified, `zipalign -c 4` passed, SHA-256 recorded; not a production release APK |
 
 ---
@@ -53,43 +53,25 @@
 
 ---
 
-## 3. PostgreSQL Real RLS Verification — `BLOCKED`
+## 3. PostgreSQL Real RLS Verification — `PASS`
 
-### Environment Inspection Results
-- `TEST_DATABASE_URL`: **not set**
-- `REAL_DATABASE_URL`: **not set**
-- `backend/.env`: **absent**
-- Local `psql` CLI: **absent**
-- Local `docker` CLI: **absent**
+### Environment & Pre-Flight Safety Check
+- **Target Engine:** Managed Neon PostgreSQL `18.7` (`aarch64-unknown-linux-gnu`), TLS verified (`sslmode=verify-full`), credentials redacted and never stored in workspace files or Git.
+- **Pre-Flight Database Inspection:** Confirmed target test database was completely empty (`existingTables: []`) before running migrations.
+- **Migration User Role:** Non-superuser `CREATEROLE` owner (`rolsuper: false, rolcreaterole: true, rolbypassrls: true`). All RLS assertions were executed strictly under transactional `SET LOCAL ROLE rideassist_app` (`rolcanlogin: false, rolbypassrls: false`), never relying on `BYPASSRLS`.
 
-### Execution Result
-- Command: `Set-Location backend; npm test` (which discovers `tests/p0.realPostgresRls.test.ts`)
-- Result: `tests/p0.realPostgresRls.test.ts` — **2 skipped (`BLOCKED`)**.
-- **Important Honesty Note:** All other backend integration tests ran against `pg-mem`, which does **not** execute PostgreSQL `ROW LEVEL SECURITY` policies, `FORCE ROW LEVEL SECURITY`, or `SET LOCAL ROLE` enforcement (migrations `002`, `006`, and `008` are skipped on `pg-mem`). Therefore, `P0-6` real PostgreSQL RLS behavior remains **unverified** until executed against a live PostgreSQL 15+ instance.
+### Real PostgreSQL 16+ Bug Caught & Remediated
+- On initial live execution against PostgreSQL 18.7, migrations `001`–`008` succeeded, and `SET LOCAL ROLE rideassist_app` returned `permission denied to set role "rideassist_app"` because PostgreSQL 16+ does not grant `SET` membership by default when a non-superuser `CREATEROLE` user creates a role.
+- Added strictly additive migration `backend/migrations/009_p0_rls_role_grant.sql` (preserving `001`–`008` completely untouched) granting `rideassist_app` `SET` membership to `CURRENT_USER` while keeping `rideassist_app` strictly `NOLOGIN NOBYPASSRLS`, and registered `009_p0_rls_role_grant.sql` in `backend/src/config/database.ts`.
 
-### What Is Ready in the Codebase
-- Additive migrations `007_p0_security_and_rls_hardening.sql` and `008_p0_rls_hardening.sql` (`FORCE ROW LEVEL SECURITY` on `payment_refunds` and `admin_audit_logs`, aligned `driver_vehicles` RLS policies, check constraints).
-- Idempotent `runMigrations()` tracking applied files in `schema_migrations` (`backend/src/config/database.ts`).
-- Anonymous-context `SET LOCAL ROLE` enforcement when `DB_ENFORCE_RLS=true` (`backend/src/config/database.ts`) and strict staging/production enforcement in `backend/src/config/env.ts`.
-- Dedicated real-PostgreSQL integration suite `backend/tests/p0.realPostgresRls.test.ts` testing:
-  1. Ordered repeatable execution of migrations `001`–`008`.
-  2. Non-superuser `NOBYPASSRLS` application role (`rideassist_app`) and `FORCE ROW LEVEL SECURITY` on all 18 tables.
-  3. Cross-driver isolation (Driver A vs Driver B across profiles, vehicles, subscriptions, payments, ride notifications/activity).
-  4. Anonymous context denial.
-  5. Financial-table (`payment_transactions`, `payment_refunds`, `user_subscriptions`) write protection for driver sessions.
-
-### Safe Setup Instructions to Unblock P0-6
-Use **only** a dedicated, non-production PostgreSQL 15+ test database (never a production database):
-
-```powershell
-# 1. Provision a local or container PostgreSQL 15+ instance with a dedicated test database (e.g., rideassist_rls_test)
-# 2. Export TEST_DATABASE_URL pointing to that dedicated test database (credentials redacted):
-$env:TEST_DATABASE_URL = "postgresql://<test_migration_user>:<password>@127.0.0.1:5432/rideassist_rls_test"
-
-# 3. Run ONLY the real PostgreSQL RLS integration suite:
-Set-Location backend
-npx vitest run tests/p0.realPostgresRls.test.ts
-```
+### Live Execution Result (`PASS`)
+- Command: `npx vitest run tests/p0.realPostgresRls.test.ts` (and full `npm test` with `TEST_DATABASE_URL` set)
+- Result: **2 passed, 0 failed, 0 skipped**
+  1. **Migrations & Schema Integrity:** Migrations `001`–`009` executed cleanly in order, recorded in `schema_migrations`, and verified repeatable (second pass applied `0` new migrations).
+  2. **Role & FORCE RLS Verification:** `rideassist_app` confirmed `{ rolcanlogin: false, rolbypassrls: false }`; `ENABLE ROW LEVEL SECURITY` and `FORCE ROW LEVEL SECURITY` confirmed `true` on all **19 domain tables** (`users`, `driver_profiles`, `otp_verifications`, `user_sessions`, `ride_preferences`, `supported_platforms`, `user_platform_preferences`, `ride_notifications`, `ride_activity`, `subscription_plans`, `trial_redemptions`, `user_subscriptions`, `payment_transactions`, `razorpay_webhook_events`, `notification_logs`, `support_tickets`, `driver_vehicles`, `payment_refunds`, `admin_audit_logs`).
+  3. **Anonymous Access Denial:** Anonymous session (`app.current_user_role = 'anonymous'`) returned `0` rows across `users`, `driver_profiles`, `driver_vehicles`, `user_subscriptions`, `payment_transactions`, `payment_refunds`, and `admin_audit_logs`.
+  4. **Cross-Driver Isolation:** Driver A read own vehicle, subscription, and payment transaction (`1` row each); Driver B received `0` rows when querying Driver A's `users`, `driver_profiles`, `driver_vehicles`, `user_subscriptions`, and `payment_transactions`, and `0` rows affected on `UPDATE`/`DELETE` attempts against Driver A's vehicle.
+  5. **Financial Table & Admin Audit Protection:** Ordinary driver sessions were rejected by PostgreSQL RLS on `INSERT` attempts against `user_subscriptions`, `payment_transactions`, and `payment_refunds`. Explicit `admin` context read driver records, appended to `admin_audit_logs`, and was rejected on `DELETE` against `admin_audit_logs` (append-only enforced).
 
 ---
 
@@ -178,7 +160,7 @@ Verified across all three layers (`src/utils/fareFilter.ts`, `backend/src/utils/
 |---|---|---|---|
 | **Backend Typecheck** | `Set-Location backend; npm run typecheck` | **PASS** | `tsc --noEmit` exited 0 |
 | **Backend Build** | `Set-Location backend; npm run build` | **PASS** | `tsc -p tsconfig.json` exited 0 |
-| **Backend Unit & Security Suite** | `Set-Location backend; npm test` (`vitest run`) | **PASS** (7 files passed, 1 skipped) | **45 passed, 0 failed, 2 skipped** (`phase2.fareFilter.test.ts` 6/6, `phase1.auth.test.ts` 11/11, `phase2.subscriptionsPaymentsRidesAdmin.test.ts` 7/7, `homeFareLocationVehicles.test.ts` 4/4, `phase5.admin.test.ts` 5/5, `p0.securityRemediation.test.ts` 5/5, `phase6.e2e.security.perf.test.ts` 7/7; `p0.realPostgresRls.test.ts` 2 skipped due to unset `TEST_DATABASE_URL`) |
+| **Backend Unit, Security & Live PG RLS Suite** | `Set-Location backend; npm test` (`vitest run` with `TEST_DATABASE_URL` set) | **PASS** (8/8 files passed) | **47 passed, 0 failed, 0 skipped** (`phase2.fareFilter.test.ts` 6/6, `phase1.auth.test.ts` 11/11, `phase2.subscriptionsPaymentsRidesAdmin.test.ts` 7/7, `homeFareLocationVehicles.test.ts` 4/4, `phase5.admin.test.ts` 5/5, `p0.securityRemediation.test.ts` 5/5, `phase6.e2e.security.perf.test.ts` 7/7, `p0.realPostgresRls.test.ts` 2/2 on live Neon PostgreSQL 18.7) |
 | **Mobile Typecheck** | `npm run typecheck` | **PASS** | `tsc --noEmit` exited 0 |
 | **Mobile Jest Suite** | `npm test` (`jest --watchAll=false`) | **PASS** | **2 suites passed, 10 tests passed, 0 failed** (`__tests__/rideassist.test.ts`, `__tests__/phase6.integration.test.ts`) |
 | **Android JS Bundle** | `npx react-native bundle --platform android --dev false --entry-file index.js --bundle-output android/app/src/main/assets/index.android.bundle --assets-dest android/app/src/main/res` | **PASS** | Bundle written (`1,521,289` bytes) + 6 asset files copied |
@@ -244,10 +226,11 @@ Execute on both an **API 24–25** device/emulator (compatibility floor) and a *
 
 ## 12. Remaining External Blockers
 
-1. **Real PostgreSQL 15+ RLS Execution (`BLOCKED`):** Requires a dedicated non-production PostgreSQL 15+ test database (`TEST_DATABASE_URL`) to execute `backend/tests/p0.realPostgresRls.test.ts` against migrations `001`–`008` and a `NOBYPASSRLS` application role.
-2. **Redis Distributed Rate Limiting (`BLOCKED`):** Requires installing a Redis rate-limit store adapter (e.g., `ioredis`/`redis` + `rate-limit-redis`), refactoring eager module-load store instantiation in `backend/src/middleware/rateLimit.ts`, and verifying multi-instance shared limits against a live Redis server.
-3. **Physical Android Device Runtime Verification (`BLOCKED`):** Requires physical Android device(s) (plus API 24–25 emulator/device) to verify foreground service startup/shutdown, overlay Turn-OFF, notification listener binding, entitlement pinning, and process-restart/reboot behavior.
-4. **Live Partner Notification Format Verification (`NOT TESTED`):** Requires authorized live notification samples on Android for Uber, Rapido, Namma Yatri, Ola, and inDrive before marking `notificationFormatVerified = true`.
+1. **Redis Distributed Rate Limiting (`BLOCKED`):** Requires installing a Redis rate-limit store adapter (e.g., `ioredis`/`redis` + `rate-limit-redis`), refactoring eager module-load store instantiation in `backend/src/middleware/rateLimit.ts`, and verifying multi-instance shared limits against a live Redis server.
+2. **Physical Android Device Runtime Verification (`BLOCKED`):** Requires physical Android device(s) (plus API 24–25 emulator/device) to verify foreground service startup/shutdown, overlay Turn-OFF, notification listener binding, entitlement pinning, and process-restart/reboot behavior.
+3. **Live Partner Notification Format Verification (`NOT TESTED`):** Requires authorized live notification samples on Android for Uber, Rapido, Namma Yatri, Ola, and inDrive before marking `notificationFormatVerified = true`.
+
+*(Previously blocked **P0-6 Real PostgreSQL RLS Verification** is now **`PASS`** — verified live on Neon PostgreSQL 18.7.)*
 
 ---
 
@@ -274,4 +257,4 @@ Before any staging or production deployment (none performed in this task), confi
 **FINAL VERDICT:** **`P0 IMPLEMENTATION COMPLETE — EXTERNAL VERIFICATION PENDING`**
 
 ### Justification
-All six P0 code remediations (`P0-1` through `P0-6`) are implemented, committed cleanly at `cc183a3`, verified across every executable automated suite (Backend 45/45, Mobile 10/10, Android Kotlin 4/4, Admin Dashboard 6/6, plus all typechecks and builds), and packaged into a verified development RC debug APK (`RideAssist-p0-rc-debug.apk`) while preserving `RideAssist-debug.apk`, migrations `001`–`006`, and all five prior forensic reports. However, because **real PostgreSQL 15+ RLS verification**, **live Redis multi-instance rate limiting**, and **physical Android device runtime testing** remain blocked by unavailable local external infrastructure, P0 cannot honestly be classified as `P0 FULLY VERIFIED — READY FOR P1` until those external checks are executed and passed.
+All six P0 code remediations (`P0-1` through `P0-6`) are implemented, committed cleanly, verified across **every** automated backend, mobile, Android Kotlin, admin, and **live PostgreSQL 18.7 RLS** suite (Backend **47/47** including live PG RLS, Mobile **10/10**, Android Kotlin **4/4**, Admin Dashboard **6/6**, plus all typechecks and builds), and packaged into a verified development RC debug APK (`RideAssist-p0-rc-debug.apk`) while preserving `RideAssist-debug.apk`, migrations `001`–`006`, and all five prior forensic reports. However, because **physical Android device runtime testing** and **live Redis multi-instance rate limiting** remain blocked by unavailable local hardware/infrastructure, P0 remains classified as `P0 IMPLEMENTATION COMPLETE — EXTERNAL VERIFICATION PENDING` until physical-device runtime verification is completed.

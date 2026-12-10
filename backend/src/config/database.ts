@@ -138,6 +138,7 @@ export async function runMigrations(): Promise<string[]> {
         '006_rls_driver_vehicles.sql',
         '007_p0_security_and_rls_hardening.sql',
         '008_p0_rls_hardening.sql',
+        '009_p0_rls_role_grant.sql',
       ];
 
   // Query existing schema_migrations if the table has already been created by 001_initial_schema.sql
