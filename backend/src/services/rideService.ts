@@ -1001,6 +1001,9 @@ export async function listRideOpportunities(
 }
 
 export async function getRideOpportunityDetail(userId: string, opportunityId: string) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(opportunityId)) {
+    throw new AppError('Invalid opportunity ID format.', 400, 'INVALID_OPPORTUNITY_ID');
+  }
   const res = await query<{
     id: string;
     activity_id: string | null;

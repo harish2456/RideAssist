@@ -128,5 +128,24 @@ class RideAssistPhase3Tests {
         assertEquals(DedupeDecision.ACCEPT_UPDATE, dedupe.evaluate("key1", fp2, 2000L, 2000L))
         // Out-of-order stale postTime ignored
         assertEquals(DedupeDecision.IGNORE_OUT_OF_ORDER, dedupe.evaluate("key1", fp1, 1500L, 2500L))
+
+        // Bounded 256-entry eviction under high volume (300 entries)
+        val bounded = OpportunityEventDeduplicator(dedupeWindowMs = 30_000L, maxTrackedEntries = 256)
+        for (i in 0 until 300) {
+            val fp = bounded.computeStableFingerprint("uber", (30000L + i * 100L), "Area$i", "Dest$i", 10.0)
+            assertEquals(DedupeDecision.ACCEPT_NEW, bounded.evaluate("k_$i", fp, 1000L + i, 1000L + i))
+        }
+
+        // Sub-0.5km (400m) must NOT compute farePerKmInr and must fail minFarePerKm cleanly
+        val subHalfKm = RideAssistOpportunityEngine.evaluateOpportunity(
+            packageName = "com.ubercab.driver",
+            title = "Uber Driver",
+            body = "Est. fare ₹350 • Indiranagar → Domlur • 400m • 5 min",
+            timestampMs = 1_750_000_000_000L,
+            config = SmartFilterConfig(minimumFareInr = 300, minimumFarePerKmInr = 20.0)
+        )
+        assertEquals(0.4, subHalfKm.distanceKm!!, 0.01)
+        assertNull(subHalfKm.farePerKmInr)
+        assertEquals(OpportunityClassification.INCOMPLETE_DATA, subHalfKm.classification)
     }
 }

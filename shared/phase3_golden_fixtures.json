@@ -262,6 +262,64 @@
         "scoreMin": 40,
         "scoreMax": 65
       }
+    },
+    {
+      "id": "one_paise_below_min_rejected",
+      "packageName": "com.ubercab.driver",
+      "title": "Uber Driver",
+      "body": "Est. fare ₹299.99 • Indiranagar → Koramangala • 5 km • 15 min",
+      "preferences": {
+        "minimumFareInr": 300,
+        "maximumFareInr": null,
+        "fareComparisonMethod": "gte",
+        "locationFilterEnabled": false,
+        "fromLocation": null,
+        "toLocation": null,
+        "minimumFarePerKmInr": null,
+        "maxDistanceKm": null,
+        "maxDurationMin": null,
+        "minimumOpportunityScore": 0
+      },
+      "expected": {
+        "detectedFarePaise": 29999,
+        "distanceKm": 5,
+        "durationMin": 15,
+        "farePerKmInr": 60,
+        "routeMatchStatus": "not_applicable",
+        "classification": "REJECTED",
+        "shouldAlertDriver": false,
+        "scoreMin": 0,
+        "scoreMax": 39
+      }
+    },
+    {
+      "id": "sub_half_km_no_fare_per_km",
+      "packageName": "com.ubercab.driver",
+      "title": "Uber Driver",
+      "body": "Est. fare ₹350 • Indiranagar → Domlur • 400m • 5 min",
+      "preferences": {
+        "minimumFareInr": 300,
+        "maximumFareInr": null,
+        "fareComparisonMethod": "gte",
+        "locationFilterEnabled": false,
+        "fromLocation": null,
+        "toLocation": null,
+        "minimumFarePerKmInr": 20,
+        "maxDistanceKm": null,
+        "maxDurationMin": null,
+        "minimumOpportunityScore": 0
+      },
+      "expected": {
+        "detectedFarePaise": 35000,
+        "distanceKm": 0.4,
+        "durationMin": 5,
+        "farePerKmInr": null,
+        "routeMatchStatus": "not_applicable",
+        "classification": "INCOMPLETE_DATA",
+        "shouldAlertDriver": false,
+        "scoreMin": 0,
+        "scoreMax": 55
+      }
     }
   ]
 }

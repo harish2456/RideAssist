@@ -220,5 +220,82 @@ describe('Phase 3 — Smart Ride Detection, Scoring Engine, Classification, Hist
     const serialized = JSON.stringify(adminDiag.body.data);
     expect(serialized).not.toContain('9876543301');
     expect(serialized).not.toContain('Est. fare');
+
+    // Driver cannot access admin diagnostics (403)
+    const driverAdminDiag = await request(app)
+      .get('/api/v1/admin/diagnostics')
+      .set('Authorization', `Bearer ${driverA.token}`);
+    expect(driverAdminDiag.status).toBe(403);
+
+    // Invalid UUID on opportunity detail returns clean 400 (not 500)
+    const badId = await request(app)
+      .get('/api/v1/rides/opportunities/not-a-valid-uuid')
+      .set('Authorization', `Bearer ${driverA.token}`);
+    expect(badId.status).toBe(400);
+
+    // Deleting Driver A scrubs private pickup_area/destination_area from ride_opportunities
+    const delA = await request(app)
+      .delete('/api/v1/auth/account')
+      .set('Authorization', `Bearer ${driverA.token}`);
+    expect(delA.status).toBe(200);
+    const scrubbedOpp = await query<{ pickup_area: string | null; destination_area: string | null }>(
+      `SELECT pickup_area, destination_area FROM ride_opportunities WHERE id = $1`,
+      [oppId],
+      { role: 'system_auth' }
+    );
+    expect(scrubbedOpp.rows[0].pickup_area).toBeNull();
+    expect(scrubbedOpp.rows[0].destination_area).toBeNull();
+  });
+
+  it('External Validation — Independently verifies exact weighted math and handles rapid 30-event burst performance', async () => {
+    // Independent hand-calculated boundary check for strong_match_full_details_uber:
+    // farePaise=52000, minPaise=30000 -> ratio=1.733 (>=1.5 => 92) + farePerKm(28.89 >= 25 => +8) => fareScore=100
+    // routeScore=100 (matched), confidence=0.98 (90 + 5 + 3) => confidenceScore=98, detailScore=100 (20+25+25+15+15)
+    // Weighted = round((100*45 + 100*25 + 98*15 + 100*15)/100) = round(9970/100) = 100
+    const exactStrong = evaluateSmartRideOpportunity(
+      {
+        packageName: 'com.ubercab.driver',
+        title: 'Uber Driver',
+        body: 'Est. fare ₹520 • Bengaluru Majestic → Electronic City • 18 km • 42 min',
+      },
+      {
+        minimumFareInr: 300,
+        fareComparisonMethod: 'gte',
+        locationFilterEnabled: true,
+        fromLocation: 'Bengaluru Majestic',
+        toLocation: 'Electronic City',
+      }
+    );
+    expect(exactStrong.explanation.fareScore).toBe(100);
+    expect(exactStrong.explanation.routeScore).toBe(100);
+    expect(exactStrong.explanation.confidenceScore).toBe(98);
+    expect(exactStrong.explanation.detailScore).toBe(100);
+    expect(exactStrong.score).toBe(100);
+
+    // Burst benchmark: 30 distinct opportunities evaluated in-process
+    const burstDriver = await registerDriver('+919876543309');
+    const t0 = performance.now();
+    for (let i = 0; i < 30; i++) {
+      const res = await request(app)
+        .post('/api/v1/rides/notifications')
+        .set('Authorization', `Bearer ${burstDriver.token}`)
+        .send({
+          packageName: 'com.ubercab.driver',
+          rawTitle: 'Uber Driver',
+          rawBody: `Est. fare ₹${320 + i} • Indiranagar → Electronic City • 12 km • 25 min`,
+          dedupeKey: `burst_key_${i}`,
+        });
+      expect(res.status).toBe(201);
+    }
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(10_000);
+
+    const paged = await request(app)
+      .get('/api/v1/rides/opportunities?page=2&limit=10&sortBy=score')
+      .set('Authorization', `Bearer ${burstDriver.token}`);
+    expect(paged.status).toBe(200);
+    expect(paged.body.data.items).toHaveLength(10);
+    expect(paged.body.data.pagination.total).toBe(30);
+    expect(paged.body.data.pagination.hasMore).toBe(true);
   });
 });
