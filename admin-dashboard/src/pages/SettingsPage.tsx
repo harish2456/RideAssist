@@ -8,7 +8,7 @@ import { LoadingSkeleton, PageHeader, StatusBadge } from '../components/UiKit';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { useToast } from '../context/ToastContext';
-import { adminApi, extractApiErrorMessage } from '../services/adminApi';
+import { adminApi, API_BASE_URL, extractApiErrorMessage } from '../services/adminApi';
 import type { ActiveSessionRecord } from '../types/admin';
 import { formatDateTimeIst } from '../utils/format';
 
@@ -256,7 +256,7 @@ export const SettingsPage: React.FC = () => {
       <div className="rounded-2xl border border-slate-200/80 bg-white p-5 text-xs text-slate-600 shadow-card dark:border-navy-800 dark:bg-navy-900 dark:text-slate-400">
         <p className="font-semibold text-navy-900 dark:text-white">RideAssist Admin Console v1.0.0</p>
         <p className="mt-1">
-          API Endpoint: <code className="font-mono">{import.meta.env.VITE_API_BASE_URL || 'http://localhost:4000/api/v1'}</code> •
+          API Endpoint: <code className="font-mono">{API_BASE_URL}</code> •
           React 18 + Vite + TypeScript Strict • All RBAC, billing, and RLS controls are enforced
           server-side.
         </p>

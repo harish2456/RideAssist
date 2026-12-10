@@ -17,8 +17,9 @@ import type {
   PaginatedResponse,
 } from '../types/admin';
 
-const API_BASE_URL =
-  import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '') || 'http://localhost:4000/api/v1';
+export const API_BASE_URL =
+  import.meta.env.VITE_API_BASE_URL?.replace(/\/+$/, '') ||
+  (import.meta.env.PROD ? '/api/v1' : 'http://localhost:4000/api/v1');
 
 /**
  * SECURITY: Access token is kept STRICTLY in module memory — never in localStorage or sessionStorage.
