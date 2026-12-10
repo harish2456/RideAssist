@@ -71,6 +71,10 @@ const DEFAULT_PREFERENCES: RidePreferences = {
   quietHoursEnabled: false,
   quietHoursStart: null,
   quietHoursEnd: null,
+  alertSnoozedUntil: null,
+  alertSnoozeMinutes: 15,
+  lockscreenPrivacyMode: true,
+  diagnosticModeEnabled: false,
   themeMode: 'system',
 };
 
@@ -282,6 +286,12 @@ async function pushNativeSync(
       enabledPackages,
       soundAlertsEnabled: prefs.soundAlertsEnabled,
       vibrationAlertsEnabled: prefs.vibrationAlertsEnabled,
+      quietHoursEnabled: prefs.quietHoursEnabled,
+      quietHoursStart: prefs.quietHoursStart,
+      quietHoursEnd: prefs.quietHoursEnd,
+      alertSnoozeMinutes: prefs.alertSnoozeMinutes ?? 15,
+      lockscreenPrivacyMode: prefs.lockscreenPrivacyMode ?? true,
+      diagnosticModeEnabled: prefs.diagnosticModeEnabled ?? false,
     }).catch(() => undefined),
   ]);
 }
@@ -363,6 +373,19 @@ interface AppStoreState {
     activityId: string,
     status: 'opened_in_app' | 'driver_marked_completed' | 'driver_dismissed'
   ) => Promise<void>;
+  applyOpportunityDecision: (
+    opportunityId: string,
+    action:
+      | 'view'
+      | 'open_partner_app'
+      | 'dismiss'
+      | 'snooze'
+      | 'confirm_accepted'
+      | 'confirm_rejected'
+      | 'mark_outcome_unknown',
+    options?: { snoozeMinutes?: number; notes?: string }
+  ) => Promise<RideOpportunityItem>;
+  snoozeAlerts: (minutes: number) => Promise<RidePreferences>;
   setLatestOpportunity: (event: RideOpportunityEvent | null) => void;
   logout: () => Promise<void>;
   deleteAccount: () => Promise<void>;
@@ -1099,6 +1122,46 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
     }
     await rideAssistApi.updateRideActivityStatus(activityId, status);
     await get().refreshAll();
+  },
+
+  applyOpportunityDecision: async (opportunityId, action, options) => {
+    const user = get().user;
+    if (!hasAuthToken() || !user) {
+      throw new Error('Authentication required to record opportunity decision.');
+    }
+    const updated = await rideAssistApi.applyOpportunityDecision(opportunityId, {
+      action,
+      snoozeMinutes: options?.snoozeMinutes,
+      notes: options?.notes,
+    });
+    if (action === 'snooze' && RideAssistNative.isAvailable()) {
+      await RideAssistNative.snoozeAlerts(options?.snoozeMinutes ?? 15).catch(() => undefined);
+    }
+    set((state) => ({
+      opportunities: state.opportunities.map((o) => (o.id === opportunityId ? updated : o)),
+    }));
+    return updated;
+  },
+
+  snoozeAlerts: async (minutes) => {
+    const user = get().user;
+    if (!hasAuthToken() || !user) {
+      throw new Error('Authentication required to snooze alerts.');
+    }
+    const updated = {
+      ...DEFAULT_PREFERENCES,
+      ...(await rideAssistApi.snoozeAlerts(minutes)),
+    };
+    set({ preferences: updated });
+    await persistFilterPreferencesLocally(user.id, updated);
+    if (RideAssistNative.isAvailable()) {
+      if (minutes > 0) {
+        await RideAssistNative.snoozeAlerts(minutes).catch(() => undefined);
+      } else {
+        await RideAssistNative.clearAlertSnooze().catch(() => undefined);
+      }
+    }
+    return updated;
   },
 
   setLatestOpportunity: (event) => set({ latestEligibleOpportunity: event }),

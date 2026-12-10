@@ -9,6 +9,9 @@ import { validateBody } from '../middleware/validate';
 import {
   ingestRideBatchSchema,
   ingestRideNotificationSchema,
+  opportunityDecisionSchema,
+  recordDeliveryDiagnosticSchema,
+  snoozeAlertsSchema,
   updatePlatformPreferenceSchema,
   updateRideActivityStatusSchema,
   updateRidePreferencesSchema,
@@ -28,6 +31,7 @@ router.patch(
 );
 
 router.get('/platforms', rideController.listPlatforms);
+router.get('/platforms/capabilities', rideController.getPlatformCapabilities);
 router.patch(
   '/platforms/:platformId',
   requireActiveSubscription,
@@ -59,6 +63,26 @@ router.get('/analytics', requireActiveSubscription, rideController.getAnalytics)
 router.get('/opportunities', requireActiveSubscription, rideController.listOpportunities);
 router.get('/opportunities/analytics', requireActiveSubscription, rideController.getOpportunityAnalytics);
 router.get('/opportunities/:opportunityId', requireActiveSubscription, rideController.getOpportunityDetail);
+router.get('/opportunities/:opportunityId/similar', requireActiveSubscription, rideController.getSimilarOpportunities);
+router.post(
+  '/opportunities/:opportunityId/decision',
+  requireActiveSubscription,
+  validateBody(opportunityDecisionSchema),
+  rideController.applyOpportunityDecision
+);
+router.post(
+  '/alerts/snooze',
+  requireActiveSubscription,
+  validateBody(snoozeAlertsSchema),
+  rideController.snoozeAlerts
+);
+router.post(
+  '/alerts/delivery-log',
+  requireActiveSubscription,
+  validateBody(recordDeliveryDiagnosticSchema),
+  rideController.recordDeliveryDiagnostic
+);
 router.get('/diagnostics', rideController.getDiagnostics);
+router.get('/diagnostics/export', rideController.exportOperationalDiagnostics);
 
 export default router;

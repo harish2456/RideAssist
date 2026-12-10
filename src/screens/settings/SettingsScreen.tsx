@@ -5,7 +5,7 @@ import { RootStackParamList } from '../../navigation/types';
 import { Card, InfoBanner, PrimaryButton, ScreenContainer, ScreenHeader } from '../../components/UIKit';
 import { useTheme } from '../../context/ThemeContext';
 import { useAppStore } from '../../store/useAppStore';
-import { getApiBaseUrl, setApiBaseUrl } from '../../services/api';
+import { getApiBaseUrl, rideAssistApi, setApiBaseUrl } from '../../services/api';
 import { ThemeMode } from '../../types';
 import { radius, spacing, typography } from '../../theme/theme';
 
@@ -15,9 +15,13 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
   const { palette, themeMode, setThemeMode } = useTheme();
   const preferences = useAppStore((s) => s.preferences);
   const updatePreferences = useAppStore((s) => s.updatePreferences);
+  const snoozeAlerts = useAppStore((s) => s.snoozeAlerts);
 
   const [apiUrl, setApiUrl] = useState(getApiBaseUrl());
   const [savedUrl, setSavedUrl] = useState(false);
+  const [quietStart, setQuietStart] = useState(preferences.quietHoursStart ?? '23:00');
+  const [quietEnd, setQuietEnd] = useState(preferences.quietHoursEnd ?? '06:00');
+  const [diagExportMessage, setDiagExportMessage] = useState<string | null>(null);
 
   const handleSaveApi = async () => {
     if (!apiUrl.trim().startsWith('http')) return;
@@ -92,6 +96,111 @@ export const SettingsScreen: React.FC<Props> = ({ navigation }) => {
             thumbColor="#FFFFFF"
           />
         </View>
+        <View style={[styles.switchRow, { borderTopWidth: 1, borderTopColor: palette.divider, paddingTop: spacing.md }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>Lockscreen Privacy Mode</Text>
+            <Text style={[typography.caption, { color: palette.textMuted }]}>
+              Hide fare & route details on locked screen
+            </Text>
+          </View>
+          <Switch
+            value={preferences.lockscreenPrivacyMode !== false}
+            onValueChange={(v) => updatePreferences({ lockscreenPrivacyMode: v })}
+            trackColor={{ false: palette.border, true: palette.accentGreen }}
+            thumbColor="#FFFFFF"
+          />
+        </View>
+        <View style={[styles.switchRow, { borderTopWidth: 1, borderTopColor: palette.divider, paddingTop: spacing.md }]}>
+          <View style={{ flex: 1 }}>
+            <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>Quiet Hours</Text>
+            <Text style={[typography.caption, { color: palette.textMuted }]}>
+              Suppress alerts during {quietStart} – {quietEnd}
+            </Text>
+          </View>
+          <Switch
+            value={preferences.quietHoursEnabled}
+            onValueChange={(v) =>
+              updatePreferences({
+                quietHoursEnabled: v,
+                quietHoursStart: quietStart,
+                quietHoursEnd: quietEnd,
+              })
+            }
+            trackColor={{ false: palette.border, true: palette.accentGreen }}
+            thumbColor="#FFFFFF"
+          />
+        </View>
+        <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+          <TextInput
+            value={quietStart}
+            onChangeText={setQuietStart}
+            placeholder="23:00"
+            style={[
+              styles.input,
+              { flex: 1, backgroundColor: palette.background, borderColor: palette.border, color: palette.textPrimary },
+            ]}
+          />
+          <TextInput
+            value={quietEnd}
+            onChangeText={setQuietEnd}
+            placeholder="06:00"
+            style={[
+              styles.input,
+              { flex: 1, backgroundColor: palette.background, borderColor: palette.border, color: palette.textPrimary },
+            ]}
+          />
+        </View>
+        <View style={{ flexDirection: 'row', gap: spacing.sm }}>
+          {[15, 30, 0].map((mins) => (
+            <TouchableOpacity
+              key={mins}
+              onPress={() => void snoozeAlerts(mins)}
+              style={[
+                styles.modeChip,
+                { backgroundColor: palette.background, borderColor: palette.border },
+              ]}
+            >
+              <Text style={[typography.caption, { color: palette.textPrimary }]}>
+                {mins > 0 ? `Snooze ${mins}m` : 'Resume Alerts'}
+              </Text>
+            </TouchableOpacity>
+          ))}
+        </View>
+      </Card>
+
+      <Card style={{ gap: spacing.md }}>
+        <Text style={[typography.h3, { color: palette.textPrimary }]}>Pilot Diagnostics (Redacted)</Text>
+        <View style={styles.switchRow}>
+          <View style={{ flex: 1 }}>
+            <Text style={[typography.bodyMedium, { color: palette.textPrimary }]}>Diagnostic Mode</Text>
+            <Text style={[typography.caption, { color: palette.textMuted }]}>
+              Record latency & delivery health without PII
+            </Text>
+          </View>
+          <Switch
+            value={Boolean(preferences.diagnosticModeEnabled)}
+            onValueChange={(v) => updatePreferences({ diagnosticModeEnabled: v })}
+            trackColor={{ false: palette.border, true: palette.accentGreen }}
+            thumbColor="#FFFFFF"
+          />
+        </View>
+        <PrimaryButton
+          label="Export Redacted Diagnostics"
+          variant="outline"
+          onPress={async () => {
+            try {
+              const report = await rideAssistApi.getOperationalDiagnosticsExport();
+              setDiagExportMessage(
+                `Exported at ${String(report.exportedAt ?? 'now')} (PII redacted: ${String(report.redactionApplied)})`
+              );
+            } catch (err) {
+              setDiagExportMessage(err instanceof Error ? err.message : 'Unable to export diagnostics.');
+            }
+          }}
+        />
+        {diagExportMessage ? (
+          <InfoBanner title="Diagnostic Report" description={diagExportMessage} tone="info" />
+        ) : null}
       </Card>
 
       {typeof __DEV__ !== 'undefined' && __DEV__ ? (

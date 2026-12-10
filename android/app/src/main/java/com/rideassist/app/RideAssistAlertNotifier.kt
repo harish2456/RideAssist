@@ -74,9 +74,20 @@ object RideAssistAlertNotifier {
         fareInr: Double,
         pickupInfo: String?,
         dropInfo: String?
-    ) {
+    ): String {
         ensureChannels(context)
-        if (!canPostNotifications(context)) return
+        if (!canPostNotifications(context)) {
+            RideAssistConfigStore.recordDeliveryDiagnostic(context, "suppressed_permission")
+            return "suppressed_permission"
+        }
+        if (RideAssistConfigStore.isAlertsSnoozed(context)) {
+            RideAssistConfigStore.recordDeliveryDiagnostic(context, "suppressed_snoozed")
+            return "suppressed_snoozed"
+        }
+        if (RideAssistConfigStore.isWithinQuietHours(context)) {
+            RideAssistConfigStore.recordDeliveryDiagnostic(context, "suppressed_quiet_hours")
+            return "suppressed_quiet_hours"
+        }
 
         val launchIntent = context.packageManager.getLaunchIntentForPackage(packageName)
             ?: Intent(context, MainActivity::class.java).apply {
@@ -99,6 +110,7 @@ object RideAssistAlertNotifier {
 
         val soundEnabled = RideAssistConfigStore.isSoundEnabled(context)
         val vibrationEnabled = RideAssistConfigStore.isVibrationEnabled(context)
+        val lockscreenPrivacy = RideAssistConfigStore.isLockscreenPrivacyEnabled(context)
         val channelId = if (vibrationEnabled) CHANNEL_ELIGIBLE_ALERTS else CHANNEL_ELIGIBLE_ALERTS_NO_VIBRATE
 
         val builder = NotificationCompat.Builder(context, channelId)
@@ -108,6 +120,18 @@ object RideAssistAlertNotifier {
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
+
+        if (lockscreenPrivacy) {
+            val publicVersion = NotificationCompat.Builder(context, channelId)
+                .setSmallIcon(R.drawable.ic_launcher_foreground)
+                .setContentTitle("RideAssist Alert")
+                .setContentText("New eligible ride opportunity available. Unlock to review.")
+                .build()
+            builder.setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
+            builder.setPublicVersion(publicVersion)
+        } else {
+            builder.setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
+        }
 
         if (!soundEnabled && !vibrationEnabled) {
             builder.setSilent(true)
@@ -122,5 +146,7 @@ object RideAssistAlertNotifier {
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         nm.notify(ALERT_NOTIFICATION_BASE_ID + (platformName.hashCode() and 0xFF), builder.build())
+        RideAssistConfigStore.recordDeliveryDiagnostic(context, "delivered")
+        return "delivered"
     }
 }

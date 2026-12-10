@@ -149,8 +149,62 @@ export interface RidePreferences {
   quietHoursEnabled: boolean;
   quietHoursStart: string | null;
   quietHoursEnd: string | null;
+  alertSnoozedUntil?: string | null;
+  alertSnoozeMinutes?: number;
+  lockscreenPrivacyMode?: boolean;
+  diagnosticModeEnabled?: boolean;
   themeMode: ThemeMode;
   updatedAt?: string;
+}
+
+export type OpportunityDriverStatus =
+  | 'DETECTED'
+  | 'MATCHED'
+  | 'ALERTED'
+  | 'VIEWED'
+  | 'DISMISSED'
+  | 'SNOOZED'
+  | 'OPENED_PARTNER_APP'
+  | 'ACCEPTED_CONFIRMED'
+  | 'REJECTED_CONFIRMED'
+  | 'OUTCOME_UNKNOWN';
+
+export type OpportunityDriverAction =
+  | 'view'
+  | 'open_partner_app'
+  | 'dismiss'
+  | 'snooze'
+  | 'confirm_accepted'
+  | 'confirm_rejected'
+  | 'mark_outcome_unknown';
+
+export interface OpportunityDecisionEvent {
+  id: string;
+  previousStatus: string;
+  newStatus: OpportunityDriverStatus;
+  actionSource: string;
+  notes: string | null;
+  createdAt: string;
+}
+
+export interface PlatformCapability {
+  platformSlug: string;
+  displayName: string;
+  packageNames: string[];
+  supportsNotificationDetection: boolean;
+  supportsOfficialApi: boolean;
+  supportsAuthorizedAcceptance: boolean;
+  integrationMode: 'notification_companion_only' | 'official_partner_api' | 'ondc_beckn_bpp';
+  integrationStatus: string;
+  parserVersion: string;
+  parserStatus: string;
+  supportedFields: string[];
+  officialApiRequirements?: string;
+  limitations: string;
+  successfulParseCount?: number;
+  failedParseCount?: number;
+  unsupportedFormatCount?: number;
+  lastObservedAt?: string | null;
 }
 
 export interface SupportedPlatform {
@@ -232,6 +286,10 @@ export interface RideOpportunityItem {
   classification: OpportunityClassification;
   isEligible: boolean;
   processingStatus: string;
+  driverStatus?: OpportunityDriverStatus;
+  openedPartnerAppAt?: string | null;
+  outcomeConfirmedAt?: string | null;
+  outcomeSource?: string | null;
   algorithmVersion: string;
   explanation: {
     fareScore?: number;
@@ -244,6 +302,7 @@ export interface RideOpportunityItem {
   };
   notificationTimestamp: string;
   detectedAt: string;
+  decisionHistory?: OpportunityDecisionEvent[];
 }
 
 export interface OpportunityAnalytics {

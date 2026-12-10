@@ -329,6 +329,32 @@ export const adminApi = {
       averageScore: number;
       averageConfidence: number;
     }>;
+    platformHealthMetrics?: Array<{
+      platformSlug: string;
+      platformName: string;
+      integrationMode: string;
+      supportsNotificationDetection: boolean;
+      supportsOfficialApi: boolean;
+      integrationStatus: string;
+      parserVersion: string;
+      parserStatus: string;
+      supportedFields: string[];
+      successfulParseCount: number;
+      failedParseCount: number;
+      unsupportedFormatCount: number;
+      lastObservedAt: string | null;
+      lastDiagnosticAt: string;
+    }>;
+    alertDeliverySummary?: {
+      totalLogs: number;
+      byStatus: Record<string, number>;
+      averageProcessingLatencyMs: number | null;
+    };
+    apiHealth?: {
+      status: string;
+      authorizedAutoAcceptanceAvailable: boolean;
+      version: string;
+    };
     privacyNotice: string;
   }> {
     const res = await apiClient.get<

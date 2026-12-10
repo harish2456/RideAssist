@@ -14,6 +14,7 @@ export type RootStackParamList = {
   FloatingAssistant: undefined;
   PlatformManagement: undefined;
   RideActivity: undefined;
+  OpportunityDetail: { opportunityId: string };
   Analytics: undefined;
   SubscriptionPlans: undefined;
   RazorpayCheckout: { order: RazorpayOrderData };

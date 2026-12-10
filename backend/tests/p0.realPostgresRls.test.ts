@@ -32,6 +32,8 @@ const MIGRATION_FILES = [
   '012_phase2_rls_payment_audit.sql',
   '013_phase3_smart_opportunities.sql',
   '014_phase3_rls_smart_opportunities.sql',
+  '015_phase4_platform_workflow_and_alerts.sql',
+  '016_phase4_rls_and_retention.sql',
 ] as const;
 
 const ALL_RLS_TABLES = [
@@ -56,6 +58,9 @@ const ALL_RLS_TABLES = [
   'admin_audit_logs',
   'payment_audit_logs',
   'ride_opportunities',
+  'opportunity_decision_events',
+  'notification_delivery_logs',
+  'platform_health_metrics',
 ] as const;
 
 async function applyMigrationsIdempotently(pool: Pool): Promise<string[]> {

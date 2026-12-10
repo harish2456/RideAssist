@@ -44,7 +44,19 @@ interface RideAssistNativeModuleSpec {
     enabledPackages: string[];
     soundAlertsEnabled: boolean;
     vibrationAlertsEnabled: boolean;
+    quietHoursEnabled?: boolean;
+    quietHoursStart?: string | null;
+    quietHoursEnd?: string | null;
+    alertSnoozeMinutes?: number;
+    lockscreenPrivacyMode?: boolean;
+    diagnosticModeEnabled?: boolean;
   }): Promise<boolean>;
+  openPartnerApp?(packageName: string): Promise<boolean>;
+  snoozeAlerts?(minutes: number): Promise<number>;
+  clearAlertSnooze?(): Promise<boolean>;
+  getPlatformCapabilities?(): Promise<Array<{ platformSlug: string; displayName: string; packageNames: string[]; supportsNotificationDetection: boolean; supportsOfficialApi: boolean; supportsAuthorizedAcceptance: boolean; integrationMode: string; integrationStatus: string; parserVersion: string; limitations: string }>>;
+  getInstalledPlatformStatuses?(): Promise<Array<{ platformSlug: string; installed: boolean; installedPackageName: string | null }>>;
+  getDiagnosticExport?(): Promise<Record<string, unknown>>;
   setActiveUserId(userId: string | null): Promise<boolean>;
   syncEntitlementLease(lease: {
     version: number;
@@ -203,6 +215,12 @@ export const RideAssistNative = {
     enabledPackages: string[];
     soundAlertsEnabled: boolean;
     vibrationAlertsEnabled: boolean;
+    quietHoursEnabled?: boolean;
+    quietHoursStart?: string | null;
+    quietHoursEnd?: string | null;
+    alertSnoozeMinutes?: number;
+    lockscreenPrivacyMode?: boolean;
+    diagnosticModeEnabled?: boolean;
   }): Promise<boolean> {
     if (!nativeModule) return false;
     return nativeModule.syncAssistantConfig(config);
@@ -258,6 +276,39 @@ export const RideAssistNative = {
   async openRideApp(packageName: string): Promise<boolean> {
     if (!nativeModule) return false;
     return nativeModule.openRideApp(packageName);
+  },
+
+  async openPartnerApp(packageName: string): Promise<boolean> {
+    if (!nativeModule) return false;
+    if (nativeModule.openPartnerApp) {
+      return nativeModule.openPartnerApp(packageName);
+    }
+    return nativeModule.openRideApp(packageName);
+  },
+
+  async snoozeAlerts(minutes: number): Promise<number> {
+    if (!nativeModule?.snoozeAlerts) return 0;
+    return nativeModule.snoozeAlerts(minutes);
+  },
+
+  async clearAlertSnooze(): Promise<boolean> {
+    if (!nativeModule?.clearAlertSnooze) return false;
+    return nativeModule.clearAlertSnooze();
+  },
+
+  async getPlatformCapabilities() {
+    if (!nativeModule?.getPlatformCapabilities) return [];
+    return nativeModule.getPlatformCapabilities();
+  },
+
+  async getInstalledPlatformStatuses() {
+    if (!nativeModule?.getInstalledPlatformStatuses) return [];
+    return nativeModule.getInstalledPlatformStatuses();
+  },
+
+  async getDiagnosticExport(): Promise<Record<string, unknown> | null> {
+    if (!nativeModule?.getDiagnosticExport) return null;
+    return nativeModule.getDiagnosticExport();
   },
 
   async triggerLocalAlertPreview(payload: {

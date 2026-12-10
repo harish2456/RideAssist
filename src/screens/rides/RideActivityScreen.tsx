@@ -45,6 +45,7 @@ export const RideActivityScreen: React.FC = () => {
   const [viewMode, setViewMode] = useState<'opportunities' | 'activity'>('opportunities');
   const [filter, setFilter] = useState<string>('all');
   const [classFilter, setClassFilter] = useState<string>('all');
+  const [driverStatusFilter, setDriverStatusFilter] = useState<string>('all');
   const [minScoreFilter, setMinScoreFilter] = useState<string>('');
   const [minFareFilter, setMinFareFilter] = useState<string>('');
   const [busyId, setBusyId] = useState<string | null>(null);
@@ -54,6 +55,7 @@ export const RideActivityScreen: React.FC = () => {
 
   const visibleOpportunities = opportunities.filter((o) => {
     if (classFilter !== 'all' && o.classification !== classFilter) return false;
+    if (driverStatusFilter !== 'all' && (o.driverStatus ?? 'DETECTED') !== driverStatusFilter) return false;
     const minScore = Number(minScoreFilter);
     if (minScoreFilter.trim() && Number.isFinite(minScore) && o.score < minScore) return false;
     const minFare = Number(minFareFilter);
@@ -149,6 +151,35 @@ export const RideActivityScreen: React.FC = () => {
                 })}
               </View>
 
+              <View style={styles.filterRow}>
+                {[
+                  { key: 'all', label: 'All Statuses' },
+                  { key: 'ALERTED', label: 'Alerted' },
+                  { key: 'OPENED_PARTNER_APP', label: 'Opened App' },
+                  { key: 'ACCEPTED_CONFIRMED', label: 'Accepted' },
+                  { key: 'DISMISSED', label: 'Dismissed' },
+                ].map((s) => {
+                  const active = driverStatusFilter === s.key;
+                  return (
+                    <TouchableOpacity
+                      key={s.key}
+                      onPress={() => setDriverStatusFilter(s.key)}
+                      style={[
+                        styles.filterChip,
+                        {
+                          backgroundColor: active ? palette.primary : palette.surface,
+                          borderColor: active ? palette.primary : palette.border,
+                        },
+                      ]}
+                    >
+                      <Text style={[typography.caption, { color: active ? '#FFFFFF' : palette.textPrimary }]}>
+                        {s.label}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
               <View style={styles.actionRow}>
                 <TextInput
                   value={minScoreFilter}
@@ -188,34 +219,46 @@ export const RideActivityScreen: React.FC = () => {
                           : 'neutral';
                   return (
                     <Card key={opp.id} style={{ gap: spacing.xs }}>
-                      <View style={styles.rowBetween}>
-                        <View style={{ flex: 1 }}>
-                          <Text style={[typography.h3, { color: palette.textPrimary }]}>{opp.platformName}</Text>
-                          <Text style={[typography.micro, { color: palette.textMuted }]}>
-                            {formatShortDate(opp.detectedAt)} • {opp.algorithmVersion}
+                      <TouchableOpacity
+                        activeOpacity={0.75}
+                        onPress={() => navigation.navigate('OpportunityDetail', { opportunityId: opp.id })}
+                        style={{ gap: spacing.xs }}
+                      >
+                        <View style={styles.rowBetween}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={[typography.h3, { color: palette.textPrimary }]}>{opp.platformName}</Text>
+                            <Text style={[typography.micro, { color: palette.textMuted }]}>
+                              {formatShortDate(opp.detectedAt)} • {opp.algorithmVersion}
+                            </Text>
+                          </View>
+                          <Text style={[typography.h2, { color: palette.primary }]}>
+                            {formatInr(opp.detectedFareInr)}
                           </Text>
                         </View>
-                        <Text style={[typography.h2, { color: palette.primary }]}>
-                          {formatInr(opp.detectedFareInr)}
+                        <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
+                          <Badge label={formatClassificationLabel(opp.classification)} tone={tone} />
+                          <Badge label={`SCORE ${opp.score}/100`} tone="primary" />
+                          {opp.driverStatus ? (
+                            <Badge label={opp.driverStatus} tone="neutral" />
+                          ) : null}
+                          {opp.farePerKmInr !== null ? (
+                            <Badge label={`₹${opp.farePerKmInr}/km`} tone="neutral" />
+                          ) : null}
+                        </View>
+                        <Text style={[typography.caption, { color: palette.textSecondary }]}>
+                          {opp.pickupLocation ?? 'Pickup unavailable'} → {opp.destinationLocation ?? 'Destination unavailable'}
+                          {opp.distanceKm !== null ? ` • ${opp.distanceKm} km` : ''}
+                          {opp.durationMin !== null ? ` • ${opp.durationMin} min` : ''}
                         </Text>
-                      </View>
-                      <View style={{ flexDirection: 'row', gap: 6, flexWrap: 'wrap' }}>
-                        <Badge label={formatClassificationLabel(opp.classification)} tone={tone} />
-                        <Badge label={`SCORE ${opp.score}/100`} tone="primary" />
-                        {opp.farePerKmInr !== null ? (
-                          <Badge label={`₹${opp.farePerKmInr}/km`} tone="neutral" />
+                        {opp.explanation?.recommendation ? (
+                          <Text style={[typography.micro, { color: palette.textMuted }]}>
+                            {opp.explanation.recommendation}
+                          </Text>
                         ) : null}
-                      </View>
-                      <Text style={[typography.caption, { color: palette.textSecondary }]}>
-                        {opp.pickupLocation ?? 'Pickup unavailable'} → {opp.destinationLocation ?? 'Destination unavailable'}
-                        {opp.distanceKm !== null ? ` • ${opp.distanceKm} km` : ''}
-                        {opp.durationMin !== null ? ` • ${opp.durationMin} min` : ''}
-                      </Text>
-                      {opp.explanation?.recommendation ? (
-                        <Text style={[typography.micro, { color: palette.textMuted }]}>
-                          {opp.explanation.recommendation}
+                        <Text style={[typography.micro, { color: palette.primary, fontWeight: '700' }]}>
+                          Tap to view details & manual actions →
                         </Text>
-                      ) : null}
+                      </TouchableOpacity>
                     </Card>
                   );
                 })

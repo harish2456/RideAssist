@@ -116,6 +116,7 @@ export async function listOpportunities(req: Request, res: Response, next: NextF
     const data = await rideService.listRideOpportunities(req.user!.id, {
       platform: typeof req.query.platform === 'string' ? req.query.platform : undefined,
       classification: typeof req.query.classification === 'string' ? req.query.classification : undefined,
+      driverStatus: typeof req.query.driverStatus === 'string' ? req.query.driverStatus : undefined,
       fromDate: typeof req.query.fromDate === 'string' ? req.query.fromDate : undefined,
       toDate: typeof req.query.toDate === 'string' ? req.query.toDate : undefined,
       minFare: typeof req.query.minFare === 'string' ? Number(req.query.minFare) : undefined,
@@ -153,6 +154,68 @@ export async function getOpportunityAnalytics(req: Request, res: Response, next:
 export async function getDiagnostics(req: Request, res: Response, next: NextFunction): Promise<void> {
   try {
     const data = await rideService.getDriverSmartDiagnostics(req.user!.id);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function applyOpportunityDecision(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await rideService.applyOpportunityDecision(
+      req.user!.id,
+      String(req.params.opportunityId),
+      req.body
+    );
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getSimilarOpportunities(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await rideService.getSimilarOpportunities(
+      req.user!.id,
+      String(req.params.opportunityId)
+    );
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function snoozeAlerts(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const body = req.body as { minutes: number };
+    const data = await rideService.snoozeDriverAlerts(req.user!.id, body.minutes);
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function recordDeliveryDiagnostic(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await rideService.recordNotificationDelivery(req.user!.id, req.body);
+    res.status(201).json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function getPlatformCapabilities(_req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await rideService.getPlatformHealthOverview();
+    res.json({ success: true, data });
+  } catch (err) {
+    next(err);
+  }
+}
+
+export async function exportOperationalDiagnostics(req: Request, res: Response, next: NextFunction): Promise<void> {
+  try {
+    const data = await rideService.getOperationalDiagnosticsExport(req.user!.id);
     res.json({ success: true, data });
   } catch (err) {
     next(err);

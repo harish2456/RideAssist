@@ -62,6 +62,16 @@ object RideAssistConfigStore {
     private const val KEY_ENABLED_PACKAGES = "enabled_packages"
     private const val KEY_SOUND_ENABLED = "sound_alerts_enabled"
     private const val KEY_VIBRATION_ENABLED = "vibration_alerts_enabled"
+    private const val KEY_QUIET_HOURS_ENABLED = "quiet_hours_enabled"
+    private const val KEY_QUIET_HOURS_START = "quiet_hours_start"
+    private const val KEY_QUIET_HOURS_END = "quiet_hours_end"
+    private const val KEY_ALERT_SNOOZED_UNTIL = "alert_snoozed_until_ms"
+    private const val KEY_ALERT_SNOOZE_MINUTES = "alert_snooze_minutes"
+    private const val KEY_LOCKSCREEN_PRIVACY = "lockscreen_privacy_mode"
+    private const val KEY_DIAGNOSTIC_MODE = "diagnostic_mode_enabled"
+    private const val KEY_DELIVERY_DELIVERED = "delivery_delivered_count"
+    private const val KEY_DELIVERY_SUPPRESSED = "delivery_suppressed_count"
+    private const val KEY_DELIVERY_LAST_STATUS = "delivery_last_status"
     private const val KEY_ACTIVE_USER_ID = "active_driver_user_id"
     private const val KEY_OVERLAY_X = "overlay_pos_x"
     private const val KEY_OVERLAY_Y = "overlay_pos_y"
@@ -135,7 +145,84 @@ object RideAssistConfigStore {
     fun isFloatingEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_FLOATING_ENABLED, false)
     fun isSoundEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_SOUND_ENABLED, true)
     fun isVibrationEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_VIBRATION_ENABLED, true)
+    fun isQuietHoursEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_QUIET_HOURS_ENABLED, false)
+    fun getQuietHoursStart(context: Context): String? = prefs(context).getString(KEY_QUIET_HOURS_START, null)
+    fun getQuietHoursEnd(context: Context): String? = prefs(context).getString(KEY_QUIET_HOURS_END, null)
+    fun getAlertSnoozeMinutes(context: Context): Int = prefs(context).getInt(KEY_ALERT_SNOOZE_MINUTES, 15).coerceIn(1, 240)
+    fun getAlertSnoozedUntilMs(context: Context): Long = prefs(context).getLong(KEY_ALERT_SNOOZED_UNTIL, 0L)
+    fun isLockscreenPrivacyEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_LOCKSCREEN_PRIVACY, true)
+    fun isDiagnosticModeEnabled(context: Context): Boolean = prefs(context).getBoolean(KEY_DIAGNOSTIC_MODE, false)
     fun getActiveUserId(context: Context): String? = prefs(context).getString(KEY_ACTIVE_USER_ID, null)
+
+    fun isAlertsSnoozed(context: Context, nowMs: Long = System.currentTimeMillis()): Boolean {
+        val until = getAlertSnoozedUntilMs(context)
+        return until > nowMs
+    }
+
+    fun snoozeAlerts(context: Context, minutes: Int, nowMs: Long = System.currentTimeMillis()): Long {
+        if (minutes <= 0) {
+            clearSnooze(context)
+            return 0L
+        }
+        val clamped = minutes.coerceIn(1, 240)
+        val untilMs = nowMs + clamped * 60_000L
+        prefs(context).edit()
+            .putInt(KEY_ALERT_SNOOZE_MINUTES, clamped)
+            .putLong(KEY_ALERT_SNOOZED_UNTIL, untilMs)
+            .apply()
+        return untilMs
+    }
+
+    fun clearSnooze(context: Context) {
+        prefs(context).edit().remove(KEY_ALERT_SNOOZED_UNTIL).apply()
+    }
+
+    fun isWithinQuietHours(
+        context: Context,
+        currentMinuteOfDay: Int = java.util.Calendar.getInstance().let {
+            it.get(java.util.Calendar.HOUR_OF_DAY) * 60 + it.get(java.util.Calendar.MINUTE)
+        }
+    ): Boolean {
+        if (!isQuietHoursEnabled(context)) return false
+        val startStr = getQuietHoursStart(context) ?: return false
+        val endStr = getQuietHoursEnd(context) ?: return false
+        val startMin = parseHhMmToMinutes(startStr) ?: return false
+        val endMin = parseHhMmToMinutes(endStr) ?: return false
+        if (startMin == endMin) return false
+        return if (startMin < endMin) {
+            currentMinuteOfDay in startMin until endMin
+        } else {
+            currentMinuteOfDay >= startMin || currentMinuteOfDay < endMin
+        }
+    }
+
+    private fun parseHhMmToMinutes(value: String): Int? {
+        val parts = value.trim().split(":")
+        if (parts.size != 2) return null
+        val h = parts[0].toIntOrNull() ?: return null
+        val m = parts[1].toIntOrNull() ?: return null
+        if (h !in 0..23 || m !in 0..59) return null
+        return h * 60 + m
+    }
+
+    fun recordDeliveryDiagnostic(context: Context, status: String) {
+        val p = prefs(context)
+        val isDelivered = status == "delivered"
+        val key = if (isDelivered) KEY_DELIVERY_DELIVERED else KEY_DELIVERY_SUPPRESSED
+        p.edit()
+            .putInt(key, p.getInt(key, 0) + 1)
+            .putString(KEY_DELIVERY_LAST_STATUS, status.take(40))
+            .apply()
+    }
+
+    fun getDeliveryDiagnostics(context: Context): Triple<Int, Int, String?> {
+        val p = prefs(context)
+        return Triple(
+            p.getInt(KEY_DELIVERY_DELIVERED, 0),
+            p.getInt(KEY_DELIVERY_SUPPRESSED, 0),
+            p.getString(KEY_DELIVERY_LAST_STATUS, null)
+        )
+    }
 
     fun setActiveUserId(context: Context, userId: String?) {
         val prev = getActiveUserId(context)
@@ -177,7 +264,13 @@ object RideAssistConfigStore {
         minimumFarePerKmInr: Double? = null,
         maxDistanceKm: Double? = null,
         maxDurationMin: Int? = null,
-        minimumOpportunityScore: Int = 0
+        minimumOpportunityScore: Int = 0,
+        quietHoursEnabled: Boolean = false,
+        quietHoursStart: String? = null,
+        quietHoursEnd: String? = null,
+        alertSnoozeMinutes: Int = 15,
+        lockscreenPrivacyMode: Boolean = true,
+        diagnosticModeEnabled: Boolean = false
     ) {
         prefs(context).edit()
             .putInt(KEY_MIN_FARE, minimumFareInr)
@@ -197,6 +290,12 @@ object RideAssistConfigStore {
             .putStringSet(KEY_ENABLED_PACKAGES, enabledPackages)
             .putBoolean(KEY_SOUND_ENABLED, soundAlertsEnabled)
             .putBoolean(KEY_VIBRATION_ENABLED, vibrationAlertsEnabled)
+            .putBoolean(KEY_QUIET_HOURS_ENABLED, quietHoursEnabled)
+            .putString(KEY_QUIET_HOURS_START, quietHoursStart)
+            .putString(KEY_QUIET_HOURS_END, quietHoursEnd)
+            .putInt(KEY_ALERT_SNOOZE_MINUTES, alertSnoozeMinutes.coerceIn(1, 240))
+            .putBoolean(KEY_LOCKSCREEN_PRIVACY, lockscreenPrivacyMode)
+            .putBoolean(KEY_DIAGNOSTIC_MODE, diagnosticModeEnabled)
             .apply()
     }
 

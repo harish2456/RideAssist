@@ -9,6 +9,7 @@ import {
   DriverVehicle,
   OpportunityAnalytics,
   PaymentHistoryItem,
+  PlatformCapability,
   RazorpayOrderData,
   RideActivityItem,
   RideOpportunityEvent,
@@ -341,6 +342,7 @@ export const rideAssistApi = {
   getOpportunities(params?: {
     platform?: string;
     classification?: string;
+    driverStatus?: string;
     fromDate?: string;
     toDate?: string;
     minFare?: number;
@@ -354,6 +356,7 @@ export const rideAssistApi = {
     const query = new URLSearchParams();
     if (params?.platform) query.append('platform', params.platform);
     if (params?.classification) query.append('classification', params.classification);
+    if (params?.driverStatus) query.append('driverStatus', params.driverStatus);
     if (params?.fromDate) query.append('fromDate', params.fromDate);
     if (params?.toDate) query.append('toDate', params.toDate);
     if (params?.minFare !== undefined) query.append('minFare', String(params.minFare));
@@ -368,6 +371,66 @@ export const rideAssistApi = {
       items: RideOpportunityItem[];
       pagination: { page: number; limit: number; total: number; hasMore: boolean };
     }>(`/rides/opportunities${qs ? `?${qs}` : ''}`);
+  },
+
+  getOpportunityDetail(opportunityId: string) {
+    return request<RideOpportunityItem>(`/rides/opportunities/${opportunityId}`);
+  },
+
+  applyOpportunityDecision(
+    opportunityId: string,
+    payload: {
+      action:
+        | 'view'
+        | 'open_partner_app'
+        | 'dismiss'
+        | 'snooze'
+        | 'confirm_accepted'
+        | 'confirm_rejected'
+        | 'mark_outcome_unknown';
+      snoozeMinutes?: number;
+      notes?: string;
+    }
+  ) {
+    return request<RideOpportunityItem>(`/rides/opportunities/${opportunityId}/decision`, {
+      method: 'POST',
+      body: payload,
+    });
+  },
+
+  getSimilarOpportunities(opportunityId: string) {
+    return request<{
+      referenceOpportunityId: string;
+      items: Array<{
+        id: string;
+        platformSlug: string;
+        platformName: string;
+        detectedFareInr: number;
+        pickupLocation: string | null;
+        destinationLocation: string | null;
+        score: number;
+        classification: string;
+        driverStatus: string;
+        detectedAt: string;
+      }>;
+    }>(`/rides/opportunities/${opportunityId}/similar`);
+  },
+
+  snoozeAlerts(minutes: number) {
+    return request<RidePreferences>('/rides/alerts/snooze', {
+      method: 'POST',
+      body: { minutes },
+    });
+  },
+
+  getPlatformCapabilities() {
+    return request<{ capabilities: PlatformCapability[]; authorizedAutoAcceptanceAvailable: boolean }>(
+      '/rides/platforms/capabilities'
+    );
+  },
+
+  getOperationalDiagnosticsExport() {
+    return request<Record<string, unknown>>('/rides/diagnostics/export');
   },
 
   getOpportunityAnalytics() {

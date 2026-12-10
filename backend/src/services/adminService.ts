@@ -7,6 +7,7 @@ import {
 import { hashPassword, hashPhoneNumber, normalizeIndianPhone } from '../utils/crypto';
 import { AppError } from '../utils/errors';
 import { istDateEndUtc, istDateStartUtc, toIstDateString } from '../utils/istTime';
+import { getPlatformCapabilityRegistry } from '../integrations/authorizedPlatformBoundary';
 
 function buildLastNDaysIst(days: number): string[] {
   const result: string[] = [];
@@ -1339,6 +1340,52 @@ export async function getSmartDetectionDiagnosticsForAdmin() {
     platformStats.set(r.platform_slug, entry);
   }
 
+  const capabilities = getPlatformCapabilityRegistry();
+  const healthMetricsRes = await query<{
+    platform_slug: string;
+    platform_name: string;
+    integration_mode: string;
+    supports_notification_detection: boolean;
+    supports_official_api: boolean;
+    integration_status: string;
+    parser_version: string;
+    parser_status: string;
+    supported_fields: string[];
+    successful_parse_count: number;
+    failed_parse_count: number;
+    unsupported_format_count: number;
+    last_observed_at: Date | null;
+    last_diagnostic_at: Date;
+  }>(
+    `SELECT platform_slug, platform_name, integration_mode, supports_notification_detection,
+            supports_official_api, integration_status, parser_version, parser_status,
+            supported_fields, successful_parse_count, failed_parse_count, unsupported_format_count,
+            last_observed_at, last_diagnostic_at
+     FROM platform_health_metrics
+     ORDER BY platform_slug ASC`
+  );
+
+  const deliveryRes = await query<{
+    delivery_status: string;
+    processing_latency_ms: number | null;
+  }>(
+    `SELECT delivery_status, processing_latency_ms
+     FROM notification_delivery_logs
+     ORDER BY created_at DESC
+     LIMIT 2000`
+  );
+
+  const deliveryCounts: Record<string, number> = {};
+  let latencySum = 0;
+  let latencySamples = 0;
+  for (const d of deliveryRes.rows) {
+    deliveryCounts[d.delivery_status] = (deliveryCounts[d.delivery_status] ?? 0) + 1;
+    if (d.processing_latency_ms !== null && d.processing_latency_ms !== undefined) {
+      latencySum += Number(d.processing_latency_ms);
+      latencySamples += 1;
+    }
+  }
+
   return {
     algorithmVersion: OPPORTUNITY_ALGORITHM_VERSION,
     defaultWeights: DEFAULT_SCORING_WEIGHTS,
@@ -1361,7 +1408,34 @@ export async function getSmartDetectionDiagnosticsForAdmin() {
       averageScore: Math.round(p.scoreSum / p.total),
       averageConfidence: Math.round((p.confSum / p.total) * 100) / 100,
     })),
+    platformCapabilities: capabilities,
+    platformHealthMetrics: healthMetricsRes.rows.map((h) => ({
+      platformSlug: h.platform_slug,
+      platformName: h.platform_name,
+      integrationMode: h.integration_mode,
+      supportsNotificationDetection: Boolean(h.supports_notification_detection),
+      supportsOfficialApi: Boolean(h.supports_official_api),
+      integrationStatus: h.integration_status,
+      parserVersion: h.parser_version,
+      parserStatus: h.parser_status,
+      supportedFields: Array.isArray(h.supported_fields) ? h.supported_fields : [],
+      successfulParseCount: Number(h.successful_parse_count),
+      failedParseCount: Number(h.failed_parse_count),
+      unsupportedFormatCount: Number(h.unsupported_format_count),
+      lastObservedAt: h.last_observed_at ? new Date(h.last_observed_at).toISOString() : null,
+      lastDiagnosticAt: new Date(h.last_diagnostic_at).toISOString(),
+    })),
+    alertDeliverySummary: {
+      totalLogs: deliveryRes.rows.length,
+      byStatus: deliveryCounts,
+      averageProcessingLatencyMs: latencySamples > 0 ? Math.round(latencySum / latencySamples) : null,
+    },
+    apiHealth: {
+      status: 'operational',
+      authorizedAutoAcceptanceAvailable: false,
+      version: 'phase4-v1.0.0',
+    },
     privacyNotice:
-      'Aggregated diagnostics only. No driver phone numbers, private location histories, or raw notification texts are exposed.',
+      'Aggregated diagnostics only. No driver phone numbers, private location histories, unverified accepted-ride counts, or raw notification texts are exposed.',
   };
 }

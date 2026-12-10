@@ -469,6 +469,24 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
         val floating = config.hasKey("floatingOverlayEnabled") && config.getBoolean("floatingOverlayEnabled")
         val sound = !config.hasKey("soundAlertsEnabled") || config.getBoolean("soundAlertsEnabled")
         val vibration = !config.hasKey("vibrationAlertsEnabled") || config.getBoolean("vibrationAlertsEnabled")
+        val quietHoursEnabled = config.hasKey("quietHoursEnabled") && config.getBoolean("quietHoursEnabled")
+        val quietHoursStart = if (config.hasKey("quietHoursStart") && !config.isNull("quietHoursStart")) {
+            config.getString("quietHoursStart")
+        } else {
+            null
+        }
+        val quietHoursEnd = if (config.hasKey("quietHoursEnd") && !config.isNull("quietHoursEnd")) {
+            config.getString("quietHoursEnd")
+        } else {
+            null
+        }
+        val alertSnoozeMinutes = if (config.hasKey("alertSnoozeMinutes")) {
+            config.getInt("alertSnoozeMinutes").coerceIn(1, 240)
+        } else {
+            15
+        }
+        val lockscreenPrivacy = !config.hasKey("lockscreenPrivacyMode") || config.getBoolean("lockscreenPrivacyMode")
+        val diagnosticMode = config.hasKey("diagnosticModeEnabled") && config.getBoolean("diagnosticModeEnabled")
 
         val packages = mutableSetOf<String>()
         if (config.hasKey("enabledPackages") && !config.isNull("enabledPackages")) {
@@ -499,7 +517,13 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
             minimumFarePerKmInr = minFarePerKm,
             maxDistanceKm = maxDistanceKm,
             maxDurationMin = maxDurationMin,
-            minimumOpportunityScore = minOppScore
+            minimumOpportunityScore = minOppScore,
+            quietHoursEnabled = quietHoursEnabled,
+            quietHoursStart = quietHoursStart,
+            quietHoursEnd = quietHoursEnd,
+            alertSnoozeMinutes = alertSnoozeMinutes,
+            lockscreenPrivacyMode = lockscreenPrivacy,
+            diagnosticModeEnabled = diagnosticMode
         )
 
         if (!active) {
@@ -715,6 +739,109 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
     fun clearSecureVault(promise: Promise) {
         RideAssistSecureKeyManager.clearVault(reactContext)
         promise.resolve(true)
+    }
+
+    /**
+     * User-initiated partner app launch ONLY. Never simulates taps or auto-accepts rides.
+     */
+    @ReactMethod
+    fun openPartnerApp(packageName: String, promise: Promise) {
+        val trimmed = packageName.trim()
+        if (trimmed.isEmpty()) {
+            promise.resolve(false)
+            return
+        }
+        val launchIntent = reactContext.packageManager.getLaunchIntentForPackage(trimmed)
+        if (launchIntent == null) {
+            promise.resolve(false)
+            return
+        }
+        launchIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        reactContext.startActivity(launchIntent)
+        promise.resolve(true)
+    }
+
+    @ReactMethod
+    fun snoozeAlerts(minutes: Int, promise: Promise) {
+        val untilMs = RideAssistConfigStore.snoozeAlerts(reactContext, minutes)
+        RideNotificationListenerService.cancelAllPendingAlerts()
+        promise.resolve(untilMs.toDouble())
+    }
+
+    @ReactMethod
+    fun clearAlertSnooze(promise: Promise) {
+        RideAssistConfigStore.clearSnooze(reactContext)
+        promise.resolve(true)
+    }
+
+    @ReactMethod
+    fun getPlatformCapabilities(promise: Promise) {
+        val arr = Arguments.createArray()
+        for (spec in AuthorizedPlatformBoundary.getCapabilityRegistry()) {
+            val map = Arguments.createMap().apply {
+                putString("platformSlug", spec.platformSlug)
+                putString("displayName", spec.displayName)
+                putBoolean("supportsNotificationDetection", spec.supportsNotificationDetection)
+                putBoolean("supportsOfficialApi", spec.supportsOfficialApi)
+                putBoolean("supportsAuthorizedAcceptance", spec.supportsAuthorizedAcceptance)
+                putString("integrationMode", spec.integrationMode.wireValue)
+                putString("integrationStatus", spec.integrationStatus)
+                putString("parserVersion", spec.parserVersion)
+                putString("limitations", spec.limitations)
+                val pkgArr = Arguments.createArray()
+                spec.packageNames.forEach { pkgArr.pushString(it) }
+                putArray("packageNames", pkgArr)
+            }
+            arr.pushMap(map)
+        }
+        promise.resolve(arr)
+    }
+
+    @ReactMethod
+    fun getInstalledPlatformStatuses(promise: Promise) {
+        val arr = Arguments.createArray()
+        val pm = reactContext.packageManager
+        for (spec in AuthorizedPlatformBoundary.getCapabilityRegistry()) {
+            val installedPkg = spec.packageNames.firstOrNull { pkg ->
+                try {
+                    pm.getPackageInfo(pkg, 0)
+                    true
+                } catch (_: Exception) {
+                    false
+                }
+            }
+            val map = Arguments.createMap().apply {
+                putString("platformSlug", spec.platformSlug)
+                putBoolean("installed", installedPkg != null)
+                putString("installedPackageName", installedPkg)
+            }
+            arr.pushMap(map)
+        }
+        promise.resolve(arr)
+    }
+
+    @ReactMethod
+    fun getDiagnosticExport(promise: Promise) {
+        val summary = RideAssistConfigStore.getDiagnosticSummary(reactContext)
+        val (delivered, suppressed, lastDeliveryStatus) = RideAssistConfigStore.getDeliveryDiagnostics(reactContext)
+        val map = Arguments.createMap().apply {
+            putInt("validCount", summary.validCount)
+            putInt("incompleteCount", summary.incompleteCount)
+            putInt("unsupportedCount", summary.unsupportedCount)
+            putInt("promotionalCount", summary.promotionalCount)
+            putInt("invalidFareCount", summary.invalidFareCount)
+            putInt("duplicateCount", summary.duplicateCount)
+            putString("lastStatus", summary.lastStatus)
+            putString("lastPlatformSlug", summary.lastPlatformSlug)
+            putDouble("lastTimestampMs", summary.lastTimestampMs.toDouble())
+            putInt("deliveredAlertCount", delivered)
+            putInt("suppressedAlertCount", suppressed)
+            putString("lastDeliveryStatus", lastDeliveryStatus)
+            putBoolean("alertsSnoozed", RideAssistConfigStore.isAlertsSnoozed(reactContext))
+            putBoolean("quietHoursActive", RideAssistConfigStore.isWithinQuietHours(reactContext))
+            putBoolean("listenerConnected", RideNotificationListenerService.isListenerConnected)
+        }
+        promise.resolve(map)
     }
 
     @ReactMethod

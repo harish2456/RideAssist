@@ -1077,6 +1077,16 @@ export async function deleteDriverAccount(userId: string) {
     );
 
     await client.query(
+      `DELETE FROM opportunity_decision_events WHERE user_id = $1`,
+      [userId]
+    );
+
+    await client.query(
+      `DELETE FROM notification_delivery_logs WHERE user_id = $1`,
+      [userId]
+    );
+
+    await client.query(
       `UPDATE driver_vehicles
        SET status = 'inactive', is_primary = FALSE, updated_at = NOW()
        WHERE user_id = $1`,

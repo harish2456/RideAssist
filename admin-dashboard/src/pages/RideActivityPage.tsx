@@ -38,6 +38,27 @@ export const RideActivityPage: React.FC = () => {
     averageScore: number;
     incompleteOrErrorCount: number;
     classificationCounts: Record<string, number>;
+    alertDeliverySummary?: {
+      totalLogs: number;
+      byStatus: Record<string, number>;
+      averageProcessingLatencyMs: number | null;
+    };
+    platformHealthMetrics?: Array<{
+      platformSlug: string;
+      platformName: string;
+      integrationMode: string;
+      supportsOfficialApi: boolean;
+      parserVersion: string;
+      parserStatus: string;
+      successfulParseCount: number;
+      failedParseCount: number;
+      unsupportedFormatCount: number;
+    }>;
+    apiHealth?: {
+      status: string;
+      authorizedAutoAcceptanceAvailable: boolean;
+      version: string;
+    };
   } | null>(null);
 
   const loadActivity = useCallback(async () => {
@@ -116,6 +137,51 @@ export const RideActivityPage: React.FC = () => {
           <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 dark:border-navy-800 dark:bg-navy-900">
             <p className="text-[11px] font-semibold uppercase text-slate-500">Parser Incomplete</p>
             <p className="mt-1 text-lg font-bold text-amber-600">{smartDiag.incompleteOrErrorCount}</p>
+          </div>
+          {smartDiag.alertDeliverySummary ? (
+            <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 dark:border-navy-800 dark:bg-navy-900">
+              <p className="text-[11px] font-semibold uppercase text-slate-500">Alert Latency (Avg)</p>
+              <p className="mt-1 text-lg font-bold text-navy-900 dark:text-white">
+                {smartDiag.alertDeliverySummary.averageProcessingLatencyMs !== null
+                  ? `${smartDiag.alertDeliverySummary.averageProcessingLatencyMs} ms`
+                  : 'N/A'}
+              </p>
+            </div>
+          ) : null}
+          {smartDiag.apiHealth ? (
+            <div className="rounded-xl border border-slate-200/80 bg-white p-3.5 dark:border-navy-800 dark:bg-navy-900">
+              <p className="text-[11px] font-semibold uppercase text-slate-500">API / Auto-Accept</p>
+              <p className="mt-1 text-sm font-bold text-navy-900 dark:text-white">
+                {smartDiag.apiHealth.status.toUpperCase()} • Disabled
+              </p>
+            </div>
+          ) : null}
+        </div>
+      ) : null}
+
+      {smartDiag?.platformHealthMetrics && smartDiag.platformHealthMetrics.length > 0 ? (
+        <div className="mb-5 rounded-xl border border-slate-200/80 bg-white p-4 dark:border-navy-800 dark:bg-navy-900">
+          <p className="mb-3 text-xs font-bold uppercase tracking-wide text-slate-500">
+            Platform Capability &amp; Parser Health (Aggregated, Privacy-Safe)
+          </p>
+          <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+            {smartDiag.platformHealthMetrics.map((ph) => (
+              <div
+                key={ph.platformSlug}
+                className="rounded-lg border border-slate-100 bg-slate-50/70 px-3 py-2 text-xs dark:border-navy-800 dark:bg-navy-950"
+              >
+                <div className="flex items-center justify-between font-semibold text-navy-900 dark:text-white">
+                  <span>{ph.platformName}</span>
+                  <span className="text-[11px] text-slate-500">{ph.parserStatus}</span>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-500">
+                  Mode: {ph.integrationMode} • Official API: {ph.supportsOfficialApi ? 'Yes' : 'No'}
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Version: {ph.parserVersion} • OK {ph.successfulParseCount} / Fail {ph.failedParseCount} / Unsup {ph.unsupportedFormatCount}
+                </p>
+              </div>
+            ))}
           </div>
         </div>
       ) : null}

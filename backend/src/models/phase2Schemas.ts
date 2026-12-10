@@ -63,6 +63,10 @@ export const updateRidePreferencesSchema = z.object({
     .regex(/^\d{2}:\d{2}$/)
     .nullable()
     .optional(),
+  alertSnoozedUntil: z.string().datetime().nullable().optional(),
+  alertSnoozeMinutes: z.number().int().min(1).max(240).optional(),
+  lockscreenPrivacyMode: z.boolean().optional(),
+  diagnosticModeEnabled: z.boolean().optional(),
   themeMode: z.enum(['light', 'dark', 'system']).optional(),
 });
 
@@ -164,4 +168,39 @@ export const adminCreateAdminUserSchema = z.object({
 
 export const adminToggleAdminUserSchema = z.object({
   isActive: z.boolean(),
+});
+
+export const opportunityDecisionSchema = z.object({
+  action: z.enum([
+    'view',
+    'open_partner_app',
+    'dismiss',
+    'snooze',
+    'confirm_accepted',
+    'confirm_rejected',
+    'mark_outcome_unknown',
+  ]),
+  snoozeMinutes: z.number().int().min(1).max(240).optional(),
+  notes: z.string().trim().max(240).optional(),
+});
+
+export const snoozeAlertsSchema = z.object({
+  minutes: z.number().int().min(0).max(240),
+});
+
+export const recordDeliveryDiagnosticSchema = z.object({
+  opportunityId: z.string().uuid().optional(),
+  platformSlug: z.string().trim().min(1).max(40),
+  deliveryChannel: z.string().trim().min(1).max(40).default('android_notification'),
+  deliveryStatus: z.enum([
+    'delivered',
+    'suppressed_quiet_hours',
+    'suppressed_snoozed',
+    'suppressed_score',
+    'suppressed_permission',
+    'cancelled_assistant_off',
+    'failed',
+  ]),
+  suppressionReason: z.string().trim().max(120).optional(),
+  processingLatencyMs: z.number().int().min(0).max(60000).optional(),
 });

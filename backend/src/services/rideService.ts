@@ -15,6 +15,7 @@ import {
   ScoringWeights,
 } from '../utils/opportunityEngine';
 import { getIstAnalyticsWindows, istDateEndUtc, istDateStartUtc, toIstDateString } from '../utils/istTime';
+import { getPlatformCapabilityRegistry } from '../integrations/authorizedPlatformBoundary';
 
 export type RideActivityStatus =
   | 'eligible_alerted'
@@ -52,6 +53,10 @@ export async function getRidePreferences(userId: string) {
     quiet_hours_enabled: boolean;
     quiet_hours_start: string | null;
     quiet_hours_end: string | null;
+    alert_snoozed_until: Date | null;
+    alert_snooze_minutes: number;
+    lockscreen_privacy_mode: boolean;
+    diagnostic_mode_enabled: boolean;
     theme_mode: 'light' | 'dark' | 'system';
     updated_at: Date;
   }>(
@@ -60,7 +65,9 @@ export async function getRidePreferences(userId: string) {
             min_fare_per_km_inr, max_distance_km, max_duration_min, min_opportunity_score, scoring_weights,
             filter_configured, assistant_active, floating_overlay_enabled,
             sound_alerts_enabled, vibration_alerts_enabled,
-            quiet_hours_enabled, quiet_hours_start, quiet_hours_end, theme_mode, updated_at
+            quiet_hours_enabled, quiet_hours_start, quiet_hours_end,
+            alert_snoozed_until, alert_snooze_minutes, lockscreen_privacy_mode, diagnostic_mode_enabled,
+            theme_mode, updated_at
      FROM ride_preferences WHERE user_id = $1 LIMIT 1`,
     [userId]
   );
@@ -87,6 +94,10 @@ export async function getRidePreferences(userId: string) {
     quietHoursEnabled: Boolean(row.quiet_hours_enabled),
     quietHoursStart: row.quiet_hours_start,
     quietHoursEnd: row.quiet_hours_end,
+    alertSnoozedUntil: row.alert_snoozed_until ? new Date(row.alert_snoozed_until).toISOString() : null,
+    alertSnoozeMinutes: Number(row.alert_snooze_minutes ?? 15),
+    lockscreenPrivacyMode: row.lockscreen_privacy_mode !== false,
+    diagnosticModeEnabled: Boolean(row.diagnostic_mode_enabled),
     themeMode: row.theme_mode,
     updatedAt: new Date(row.updated_at).toISOString(),
   };
@@ -115,6 +126,10 @@ export async function updateRidePreferences(
     quietHoursEnabled?: boolean;
     quietHoursStart?: string | null;
     quietHoursEnd?: string | null;
+    alertSnoozedUntil?: string | null;
+    alertSnoozeMinutes?: number;
+    lockscreenPrivacyMode?: boolean;
+    diagnosticModeEnabled?: boolean;
     themeMode?: 'light' | 'dark' | 'system';
   }
 ) {
@@ -143,6 +158,10 @@ export async function updateRidePreferences(
     quietHoursEnabled: updates.quietHoursEnabled ?? current.quietHoursEnabled,
     quietHoursStart: updates.quietHoursStart !== undefined ? updates.quietHoursStart : current.quietHoursStart,
     quietHoursEnd: updates.quietHoursEnd !== undefined ? updates.quietHoursEnd : current.quietHoursEnd,
+    alertSnoozedUntil: updates.alertSnoozedUntil !== undefined ? updates.alertSnoozedUntil : current.alertSnoozedUntil,
+    alertSnoozeMinutes: updates.alertSnoozeMinutes ?? current.alertSnoozeMinutes,
+    lockscreenPrivacyMode: updates.lockscreenPrivacyMode ?? current.lockscreenPrivacyMode,
+    diagnosticModeEnabled: updates.diagnosticModeEnabled ?? current.diagnosticModeEnabled,
     themeMode: updates.themeMode ?? current.themeMode,
   };
 
@@ -176,9 +195,13 @@ export async function updateRidePreferences(
          quiet_hours_enabled = $18,
          quiet_hours_start = $19,
          quiet_hours_end = $20,
-         theme_mode = $21,
+         alert_snoozed_until = $21,
+         alert_snooze_minutes = $22,
+         lockscreen_privacy_mode = $23,
+         diagnostic_mode_enabled = $24,
+         theme_mode = $25,
          updated_at = NOW()
-     WHERE user_id = $22`,
+     WHERE user_id = $26`,
     [
       next.minimumFareInr,
       next.maximumFareInr,
@@ -200,6 +223,10 @@ export async function updateRidePreferences(
       next.quietHoursEnabled,
       next.quietHoursStart,
       next.quietHoursEnd,
+      next.alertSnoozedUntil,
+      next.alertSnoozeMinutes,
+      next.lockscreenPrivacyMode,
+      next.diagnosticModeEnabled,
       next.themeMode,
       userId,
     ]
@@ -511,14 +538,16 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
       ]
     );
 
+    const initialDriverStatus = finalEligible ? 'ALERTED' : 'DETECTED';
+
     const oppRes = await client.query<{ id: string; detected_at: Date }>(
       `INSERT INTO ride_opportunities
         (user_id, notification_id, activity_id, platform_id, platform_slug, platform_name,
          dedupe_fingerprint, detected_fare_paise, currency, pickup_area, destination_area,
          distance_km, duration_min, fare_per_km_inr, extraction_confidence, parsing_status,
          route_match_status, opportunity_score, classification, is_eligible, processing_status,
-         algorithm_version, scoring_explanation, notification_timestamp)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'INR', $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22::jsonb, $23)
+         driver_status, algorithm_version, scoring_explanation, notification_timestamp)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'INR', $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23::jsonb, $24)
        RETURNING id, detected_at`,
       [
         userId,
@@ -541,9 +570,22 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
         evaluated.classification,
         finalEligible,
         evaluated.processingStatus,
+        initialDriverStatus,
         evaluated.algorithmVersion,
         JSON.stringify(evaluated.explanation),
         tsCheck.timestamp,
+      ]
+    );
+
+    await client.query(
+      `INSERT INTO opportunity_decision_events
+        (opportunity_id, user_id, previous_status, new_status, action_source, notes)
+       VALUES ($1, $2, 'DETECTED', $3, 'system', $4)`,
+      [
+        oppRes.rows[0].id,
+        userId,
+        initialDriverStatus,
+        finalEligible ? 'Matched preferences and queued alert.' : 'Evaluated below alert threshold.',
       ]
     );
 
@@ -865,6 +907,7 @@ export async function listRideOpportunities(
   options: {
     platform?: string;
     classification?: string;
+    driverStatus?: string;
     fromDate?: string;
     toDate?: string;
     minFare?: number;
@@ -890,6 +933,10 @@ export async function listRideOpportunities(
   if (options.classification && options.classification !== 'all') {
     params.push(options.classification.trim().toUpperCase());
     clauses.push(`classification = $${params.length}`);
+  }
+  if (options.driverStatus && options.driverStatus !== 'all') {
+    params.push(options.driverStatus.trim().toUpperCase());
+    clauses.push(`driver_status = $${params.length}`);
   }
   if (options.fromDate && /^\d{4}-\d{2}-\d{2}$/.test(options.fromDate)) {
     params.push(istDateStartUtc(options.fromDate));
@@ -948,6 +995,10 @@ export async function listRideOpportunities(
     classification: string;
     is_eligible: boolean;
     processing_status: string;
+    driver_status: string;
+    opened_partner_app_at: Date | null;
+    outcome_confirmed_at: Date | null;
+    outcome_source: string | null;
     algorithm_version: string;
     scoring_explanation: Record<string, unknown>;
     notification_timestamp: Date;
@@ -956,7 +1007,8 @@ export async function listRideOpportunities(
     `SELECT id, activity_id, platform_slug, platform_name, detected_fare_paise, currency,
             pickup_area, destination_area, distance_km, duration_min, fare_per_km_inr,
             extraction_confidence, parsing_status, route_match_status, opportunity_score,
-            classification, is_eligible, processing_status, algorithm_version,
+            classification, is_eligible, processing_status, driver_status,
+            opened_partner_app_at, outcome_confirmed_at, outcome_source, algorithm_version,
             scoring_explanation, notification_timestamp, detected_at
      FROM ride_opportunities
      WHERE ${whereSql}
@@ -986,6 +1038,10 @@ export async function listRideOpportunities(
       classification: r.classification,
       isEligible: Boolean(r.is_eligible),
       processingStatus: r.processing_status,
+      driverStatus: r.driver_status ?? 'DETECTED',
+      openedPartnerAppAt: r.opened_partner_app_at ? new Date(r.opened_partner_app_at).toISOString() : null,
+      outcomeConfirmedAt: r.outcome_confirmed_at ? new Date(r.outcome_confirmed_at).toISOString() : null,
+      outcomeSource: r.outcome_source ?? null,
       algorithmVersion: r.algorithm_version,
       explanation: r.scoring_explanation ?? {},
       notificationTimestamp: new Date(r.notification_timestamp).toISOString(),
@@ -1023,6 +1079,10 @@ export async function getRideOpportunityDetail(userId: string, opportunityId: st
     classification: string;
     is_eligible: boolean;
     processing_status: string;
+    driver_status: string;
+    opened_partner_app_at: Date | null;
+    outcome_confirmed_at: Date | null;
+    outcome_source: string | null;
     algorithm_version: string;
     scoring_explanation: Record<string, unknown>;
     notification_timestamp: Date;
@@ -1031,7 +1091,8 @@ export async function getRideOpportunityDetail(userId: string, opportunityId: st
     `SELECT id, activity_id, platform_slug, platform_name, detected_fare_paise, currency,
             pickup_area, destination_area, distance_km, duration_min, fare_per_km_inr,
             extraction_confidence, parsing_status, route_match_status, opportunity_score,
-            classification, is_eligible, processing_status, algorithm_version,
+            classification, is_eligible, processing_status, driver_status,
+            opened_partner_app_at, outcome_confirmed_at, outcome_source, algorithm_version,
             scoring_explanation, notification_timestamp, detected_at
      FROM ride_opportunities
      WHERE id = $1 AND user_id = $2
@@ -1043,6 +1104,21 @@ export async function getRideOpportunityDetail(userId: string, opportunityId: st
   if (!r) {
     throw new AppError('Ride opportunity not found for this account.', 404, 'OPPORTUNITY_NOT_FOUND');
   }
+
+  const eventsRes = await query<{
+    id: string;
+    previous_status: string;
+    new_status: string;
+    action_source: string;
+    notes: string | null;
+    created_at: Date;
+  }>(
+    `SELECT id, previous_status, new_status, action_source, notes, created_at
+     FROM opportunity_decision_events
+     WHERE opportunity_id = $1 AND user_id = $2
+     ORDER BY created_at ASC`,
+    [opportunityId, userId]
+  );
 
   return {
     id: r.id,
@@ -1064,10 +1140,22 @@ export async function getRideOpportunityDetail(userId: string, opportunityId: st
     classification: r.classification,
     isEligible: Boolean(r.is_eligible),
     processingStatus: r.processing_status,
+    driverStatus: r.driver_status ?? 'DETECTED',
+    openedPartnerAppAt: r.opened_partner_app_at ? new Date(r.opened_partner_app_at).toISOString() : null,
+    outcomeConfirmedAt: r.outcome_confirmed_at ? new Date(r.outcome_confirmed_at).toISOString() : null,
+    outcomeSource: r.outcome_source ?? null,
     algorithmVersion: r.algorithm_version,
     explanation: r.scoring_explanation ?? {},
     notificationTimestamp: new Date(r.notification_timestamp).toISOString(),
     detectedAt: new Date(r.detected_at).toISOString(),
+    decisionHistory: eventsRes.rows.map((e) => ({
+      id: e.id,
+      previousStatus: e.previous_status,
+      newStatus: e.new_status,
+      actionSource: e.action_source,
+      notes: e.notes,
+      createdAt: new Date(e.created_at).toISOString(),
+    })),
   };
 }
 
@@ -1188,5 +1276,314 @@ export async function getDriverSmartDiagnostics(userId: string) {
     authorizedAutoAcceptanceAvailable: false,
     safetyDisclosure:
       'RideAssist evaluates permitted notifications and alerts drivers. Automatic acceptance requires an authorized partner API and is strictly disabled.',
+  };
+}
+
+export type OpportunityDriverAction =
+  | 'view'
+  | 'open_partner_app'
+  | 'dismiss'
+  | 'snooze'
+  | 'confirm_accepted'
+  | 'confirm_rejected'
+  | 'mark_outcome_unknown';
+
+export type OpportunityDriverStatus =
+  | 'DETECTED'
+  | 'MATCHED'
+  | 'ALERTED'
+  | 'VIEWED'
+  | 'DISMISSED'
+  | 'SNOOZED'
+  | 'OPENED_PARTNER_APP'
+  | 'ACCEPTED_CONFIRMED'
+  | 'REJECTED_CONFIRMED'
+  | 'OUTCOME_UNKNOWN';
+
+const ACTION_TO_STATUS: Record<OpportunityDriverAction, OpportunityDriverStatus> = {
+  view: 'VIEWED',
+  open_partner_app: 'OPENED_PARTNER_APP',
+  dismiss: 'DISMISSED',
+  snooze: 'SNOOZED',
+  confirm_accepted: 'ACCEPTED_CONFIRMED',
+  confirm_rejected: 'REJECTED_CONFIRMED',
+  mark_outcome_unknown: 'OUTCOME_UNKNOWN',
+};
+
+export async function applyOpportunityDecision(
+  userId: string,
+  opportunityId: string,
+  input: { action: OpportunityDriverAction; snoozeMinutes?: number; notes?: string }
+) {
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(opportunityId)) {
+    throw new AppError('Invalid opportunity ID format.', 400, 'INVALID_OPPORTUNITY_ID');
+  }
+
+  const nextStatus = ACTION_TO_STATUS[input.action];
+
+  return withTransaction(async (client) => {
+    const existingRes = await client.query<{
+      id: string;
+      activity_id: string | null;
+      driver_status: string;
+    }>(
+      `SELECT id, activity_id, driver_status
+       FROM ride_opportunities
+       WHERE id = $1 AND user_id = $2
+       LIMIT 1`,
+      [opportunityId, userId]
+    );
+
+    const existing = existingRes.rows[0];
+    if (!existing) {
+      throw new AppError('Ride opportunity not found for this account.', 404, 'OPPORTUNITY_NOT_FOUND');
+    }
+
+    const isOpened = input.action === 'open_partner_app';
+    const isConfirmedOutcome =
+      input.action === 'confirm_accepted' || input.action === 'confirm_rejected';
+
+    // STRICT INVARIANT: OPENED_PARTNER_APP never sets outcome_confirmed_at or ACCEPTED_CONFIRMED.
+    await client.query(
+      `UPDATE ride_opportunities
+       SET driver_status = $1,
+           status_updated_at = NOW(),
+           opened_partner_app_at = CASE WHEN $2 THEN NOW() ELSE opened_partner_app_at END,
+           outcome_confirmed_at = CASE WHEN $3 THEN NOW() ELSE outcome_confirmed_at END,
+           outcome_source = CASE WHEN $3 THEN 'driver_manual' ELSE outcome_source END
+       WHERE id = $4 AND user_id = $5`,
+      [nextStatus, isOpened, isConfirmedOutcome, opportunityId, userId]
+    );
+
+    if (existing.activity_id) {
+      let activityStatus: RideActivityStatus | null = null;
+      if (input.action === 'open_partner_app') activityStatus = 'opened_in_app';
+      if (input.action === 'dismiss' || input.action === 'confirm_rejected') {
+        activityStatus = 'driver_dismissed';
+      }
+      if (input.action === 'confirm_accepted') {
+        activityStatus = 'driver_marked_completed';
+      }
+      if (activityStatus) {
+        await client.query(
+          `UPDATE ride_activity SET status = $1 WHERE id = $2 AND user_id = $3`,
+          [activityStatus, existing.activity_id, userId]
+        );
+      }
+    }
+
+    if (input.action === 'snooze') {
+      const minutes = Math.max(1, Math.min(240, input.snoozeMinutes ?? 15));
+      await client.query(
+        `UPDATE ride_preferences
+         SET alert_snoozed_until = NOW() + ($1::text || ' minutes')::interval,
+             updated_at = NOW()
+         WHERE user_id = $2`,
+        [String(minutes), userId]
+      );
+    }
+
+    await client.query(
+      `INSERT INTO opportunity_decision_events
+        (opportunity_id, user_id, previous_status, new_status, action_source, notes)
+       VALUES ($1, $2, $3, $4, 'driver_manual', $5)`,
+      [opportunityId, userId, existing.driver_status, nextStatus, input.notes ?? null]
+    );
+
+    return getRideOpportunityDetail(userId, opportunityId);
+  });
+}
+
+export async function getSimilarOpportunities(userId: string, opportunityId: string) {
+  const target = await getRideOpportunityDetail(userId, opportunityId);
+  const lowFarePaise = Math.max(0, Math.round(target.detectedFarePaise * 0.75));
+  const highFarePaise = Math.round(target.detectedFarePaise * 1.25);
+
+  const res = await query<{
+    id: string;
+    platform_slug: string;
+    platform_name: string;
+    detected_fare_paise: number;
+    pickup_area: string | null;
+    destination_area: string | null;
+    opportunity_score: number;
+    classification: string;
+    driver_status: string;
+    detected_at: Date;
+  }>(
+    `SELECT id, platform_slug, platform_name, detected_fare_paise, pickup_area, destination_area,
+            opportunity_score, classification, driver_status, detected_at
+     FROM ride_opportunities
+     WHERE user_id = $1
+       AND id <> $2
+       AND (platform_slug = $3 OR (detected_fare_paise BETWEEN $4 AND $5))
+     ORDER BY detected_at DESC
+     LIMIT 10`,
+    [userId, opportunityId, target.platformSlug, lowFarePaise, highFarePaise]
+  );
+
+  return {
+    referenceOpportunityId: target.id,
+    items: res.rows.map((r) => ({
+      id: r.id,
+      platformSlug: r.platform_slug,
+      platformName: r.platform_name,
+      detectedFareInr: Number(r.detected_fare_paise) / 100,
+      pickupLocation: r.pickup_area,
+      destinationLocation: r.destination_area,
+      score: Number(r.opportunity_score),
+      classification: r.classification,
+      driverStatus: r.driver_status,
+      detectedAt: new Date(r.detected_at).toISOString(),
+    })),
+  };
+}
+
+export async function snoozeDriverAlerts(userId: string, minutes: number) {
+  if (minutes <= 0) {
+    await query(
+      `UPDATE ride_preferences SET alert_snoozed_until = NULL, updated_at = NOW() WHERE user_id = $1`,
+      [userId]
+    );
+  } else {
+    const safeMinutes = Math.min(240, Math.round(minutes));
+    await query(
+      `UPDATE ride_preferences
+       SET alert_snoozed_until = NOW() + ($1::text || ' minutes')::interval,
+           alert_snooze_minutes = $2,
+           updated_at = NOW()
+       WHERE user_id = $3`,
+      [String(safeMinutes), safeMinutes, userId]
+    );
+  }
+  return getRidePreferences(userId);
+}
+
+export async function recordNotificationDelivery(
+  userId: string,
+  input: {
+    opportunityId?: string;
+    platformSlug: string;
+    deliveryChannel?: string;
+    deliveryStatus:
+      | 'delivered'
+      | 'suppressed_quiet_hours'
+      | 'suppressed_snoozed'
+      | 'suppressed_score'
+      | 'suppressed_permission'
+      | 'cancelled_assistant_off'
+      | 'failed';
+    suppressionReason?: string;
+    processingLatencyMs?: number;
+  }
+) {
+  const res = await query<{ id: string; created_at: Date }>(
+    `INSERT INTO notification_delivery_logs
+      (user_id, opportunity_id, platform_slug, delivery_channel, delivery_status, suppression_reason, processing_latency_ms)
+     VALUES ($1, $2, $3, $4, $5, $6, $7)
+     RETURNING id, created_at`,
+    [
+      userId,
+      input.opportunityId ?? null,
+      input.platformSlug.trim().toLowerCase(),
+      input.deliveryChannel ?? 'android_notification',
+      input.deliveryStatus,
+      input.suppressionReason ?? null,
+      input.processingLatencyMs ?? null,
+    ]
+  );
+
+  return {
+    id: res.rows[0].id,
+    deliveryStatus: input.deliveryStatus,
+    createdAt: new Date(res.rows[0].created_at).toISOString(),
+  };
+}
+
+export async function getPlatformHealthOverview() {
+  const capabilities = getPlatformCapabilityRegistry();
+  const dbRes = await query<{
+    platform_slug: string;
+    parser_version: string;
+    parser_status: string;
+    successful_parse_count: number;
+    failed_parse_count: number;
+    unsupported_format_count: number;
+    last_observed_at: Date | null;
+    last_diagnostic_at: Date;
+  }>(
+    `SELECT platform_slug, parser_version, parser_status, successful_parse_count,
+            failed_parse_count, unsupported_format_count, last_observed_at, last_diagnostic_at
+     FROM platform_health_metrics`
+  );
+  const bySlug = new Map(dbRes.rows.map((r) => [r.platform_slug, r]));
+
+  return {
+    capabilities: capabilities.map((cap) => {
+      const m = bySlug.get(cap.platformSlug);
+      return {
+        ...cap,
+        parserVersion: m?.parser_version ?? cap.parserVersion,
+        parserStatus: m?.parser_status ?? cap.parserStatus,
+        successfulParseCount: Number(m?.successful_parse_count ?? 0),
+        failedParseCount: Number(m?.failed_parse_count ?? 0),
+        unsupportedFormatCount: Number(m?.unsupported_format_count ?? 0),
+        lastObservedAt: m?.last_observed_at ? new Date(m.last_observed_at).toISOString() : null,
+        lastDiagnosticAt: m?.last_diagnostic_at ? new Date(m.last_diagnostic_at).toISOString() : null,
+      };
+    }),
+    authorizedAutoAcceptanceAvailable: false,
+  };
+}
+
+export async function getOperationalDiagnosticsExport(userId: string) {
+  const [prefs, smartDiag, deliveryRes, health] = await Promise.all([
+    getRidePreferences(userId),
+    getDriverSmartDiagnostics(userId),
+    query<{ delivery_status: string; processing_latency_ms: number | null; created_at: Date }>(
+      `SELECT delivery_status, processing_latency_ms, created_at
+       FROM notification_delivery_logs
+       WHERE user_id = $1
+       ORDER BY created_at DESC
+       LIMIT 100`,
+      [userId]
+    ),
+    getPlatformHealthOverview(),
+  ]);
+
+  const byDeliveryStatus: Record<string, number> = {};
+  let latencySum = 0;
+  let latencyCount = 0;
+  for (const row of deliveryRes.rows) {
+    byDeliveryStatus[row.delivery_status] = (byDeliveryStatus[row.delivery_status] ?? 0) + 1;
+    if (row.processing_latency_ms !== null && row.processing_latency_ms !== undefined) {
+      latencySum += Number(row.processing_latency_ms);
+      latencyCount += 1;
+    }
+  }
+
+  return {
+    exportedAt: new Date().toISOString(),
+    redactionApplied: true,
+    redactionNotice:
+      'Phone numbers, raw notification text, vehicle plates, and exact pickup/destination addresses are excluded from diagnostic exports.',
+    preferencesSnapshot: {
+      minimumFareInr: prefs.minimumFareInr,
+      maximumFareInr: prefs.maximumFareInr,
+      fareComparisonMethod: prefs.fareComparisonMethod,
+      minimumOpportunityScore: prefs.minimumOpportunityScore,
+      locationFilterEnabled: prefs.locationFilterEnabled,
+      quietHoursEnabled: prefs.quietHoursEnabled,
+      alertSnoozeMinutes: prefs.alertSnoozeMinutes,
+      lockscreenPrivacyMode: prefs.lockscreenPrivacyMode,
+      diagnosticModeEnabled: prefs.diagnosticModeEnabled,
+    },
+    smartDetection: smartDiag,
+    notificationDelivery: {
+      sampleCount: deliveryRes.rows.length,
+      byStatus: byDeliveryStatus,
+      averageLatencyMs: latencyCount > 0 ? Math.round(latencySum / latencyCount) : null,
+    },
+    platformCapabilities: health.capabilities,
   };
 }

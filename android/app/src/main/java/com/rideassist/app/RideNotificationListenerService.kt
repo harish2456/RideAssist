@@ -264,10 +264,13 @@ class RideNotificationListenerService : NotificationListenerService() {
             lateinit var scheduledRunnable: Runnable
             scheduledRunnable = Runnable {
                 pendingAlertsByKey.remove(notifKey, scheduledRunnable)
-                if (!RideAssistConfigStore.isAssistantActive(this)) return@Runnable
+                if (!RideAssistConfigStore.isAssistantActive(this)) {
+                    RideAssistConfigStore.recordDeliveryDiagnostic(this, "cancelled_assistant_off")
+                    return@Runnable
+                }
                 if (!RideAssistConfigStore.hasValidEntitlement(this)) return@Runnable
 
-                RideAssistAlertNotifier.postEligibleRideAlert(
+                val deliveryResult = RideAssistAlertNotifier.postEligibleRideAlert(
                     context = this,
                     platformName = evaluated.platformName,
                     packageName = pkg,
@@ -276,13 +279,15 @@ class RideNotificationListenerService : NotificationListenerService() {
                     dropInfo = evaluated.destinationLocation
                 )
 
-                RideAssistForegroundService.dispatchAlertToRunningOverlay(
-                    platformName = evaluated.platformName,
-                    packageName = pkg,
-                    fareInr = fareInr,
-                    pickupInfo = evaluated.pickupLocation,
-                    dropInfo = evaluated.destinationLocation
-                )
+                if (deliveryResult == "delivered") {
+                    RideAssistForegroundService.dispatchAlertToRunningOverlay(
+                        platformName = evaluated.platformName,
+                        packageName = pkg,
+                        fareInr = fareInr,
+                        pickupInfo = evaluated.pickupLocation,
+                        dropInfo = evaluated.destinationLocation
+                    )
+                }
             }
             pendingAlertsByKey[notifKey] = scheduledRunnable
             // Non-blocking scheduled alert dispatch: never blocks NotificationListenerService binder thread
