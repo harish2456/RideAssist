@@ -13,11 +13,13 @@ import androidx.core.content.ContextCompat
 
 /**
  * Direct NotificationManager alert dispatcher for eligible ride alerts.
- * Safe on Android 8–15+ background without invoking startForegroundService() from background.
+ * Honors driver sound and vibration preferences via dedicated API 26+ channels and API 24–25 defaults.
+ * Safe on Android 7–15+ background without invoking startForegroundService() from background.
  */
 object RideAssistAlertNotifier {
     const val CHANNEL_FOREGROUND = "rideassist_foreground_channel"
     const val CHANNEL_ELIGIBLE_ALERTS = "rideassist_eligible_ride_alerts"
+    const val CHANNEL_ELIGIBLE_ALERTS_NO_VIBRATE = "rideassist_eligible_ride_alerts_no_vibrate"
     private const val ALERT_NOTIFICATION_BASE_ID = 4200
 
     fun ensureChannels(context: Context) {
@@ -38,12 +40,23 @@ object RideAssistAlertNotifier {
             "Eligible Ride Alerts",
             NotificationManager.IMPORTANCE_HIGH
         ).apply {
-            description = "Alerts when a permitted ride notification meets your minimum fare."
+            description = "Alerts with vibration when a permitted ride notification meets your minimum fare."
             enableVibration(true)
+        }
+
+        val alertNoVibrateChannel = NotificationChannel(
+            CHANNEL_ELIGIBLE_ALERTS_NO_VIBRATE,
+            "Eligible Ride Alerts (No Vibration)",
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = "Alerts without vibration when vibration alerts are disabled in RideAssist settings."
+            enableVibration(false)
+            vibrationPattern = longArrayOf(0L)
         }
 
         nm.createNotificationChannel(fgChannel)
         nm.createNotificationChannel(alertChannel)
+        nm.createNotificationChannel(alertNoVibrateChannel)
     }
 
     fun canPostNotifications(context: Context): Boolean {
@@ -84,7 +97,11 @@ object RideAssistAlertNotifier {
             else -> "Tap to open $platformName and review manually."
         }
 
-        val builder = NotificationCompat.Builder(context, CHANNEL_ELIGIBLE_ALERTS)
+        val soundEnabled = RideAssistConfigStore.isSoundEnabled(context)
+        val vibrationEnabled = RideAssistConfigStore.isVibrationEnabled(context)
+        val channelId = if (vibrationEnabled) CHANNEL_ELIGIBLE_ALERTS else CHANNEL_ELIGIBLE_ALERTS_NO_VIBRATE
+
+        val builder = NotificationCompat.Builder(context, channelId)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle("Eligible Ride: ₹$roundedFare • $platformName")
             .setContentText(routeText)
@@ -92,8 +109,15 @@ object RideAssistAlertNotifier {
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
 
-        if (!RideAssistConfigStore.isSoundEnabled(context)) {
+        if (!soundEnabled && !vibrationEnabled) {
             builder.setSilent(true)
+        } else {
+            if (!soundEnabled) {
+                builder.setSound(null)
+            }
+            if (!vibrationEnabled) {
+                builder.setVibrate(longArrayOf(0L))
+            }
         }
 
         val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager

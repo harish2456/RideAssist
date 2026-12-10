@@ -60,6 +60,11 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
     void refreshPermissions();
   }, [refreshPermissions]);
 
+  // Keep fare input synchronized when adjusted externally from the Floating Window (-₹50/+₹50)
+  useEffect(() => {
+    setAmountInput(String(preferences.minimumFareInr));
+  }, [preferences.minimumFareInr]);
+
   const parsedFare = Number(amountInput);
   const previewFare = Number.isFinite(parsedFare) && parsedFare > 0 ? Math.round(parsedFare) : 0;
   const opSymbol = formatComparisonSymbol(comparisonMethod);
@@ -201,6 +206,16 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
         }
         onBack={() => navigation.goBack()}
       />
+
+      {RideAssistNative.isAvailable() &&
+      androidPermissions.notificationListenerGranted &&
+      androidPermissions.notificationListenerConnected === false ? (
+        <InfoBanner
+          tone="warning"
+          title="Notification listener is reconnecting"
+          description="Notification Access is granted, but Android has not bound the listener service yet. If alerts do not appear, toggle RideAssist OFF and ON inside Android Notification Access settings."
+        />
+      ) : null}
 
       {/* Live Rule Hero Card */}
       <Card darkNavy style={{ alignItems: 'center', paddingVertical: spacing.xl, gap: 6 }}>

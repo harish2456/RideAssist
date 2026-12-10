@@ -66,6 +66,12 @@ export const SUPPORTED_PLATFORM_CATALOG = [
     androidPackageName: 'sinet.startup.inDriver',
     brandColor: '#16A34A',
   },
+  {
+    slug: 'porter',
+    name: 'Porter Partner',
+    androidPackageName: 'com.theporter.android.driverapp',
+    brandColor: '#1D4ED8',
+  },
 ] as const;
 
 export const DEFAULT_API_BASE_URL =

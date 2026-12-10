@@ -128,6 +128,7 @@ export async function runMigrations(): Promise<string[]> {
         '004_phase2_indexes_and_constraints.sql',
         '005_home_fare_location_vehicles.sql',
         '007_p0_security_and_rls_hardening.sql',
+        '010_phase1_porter_and_defaults.sql',
       ]
     : [
         '001_initial_schema.sql',
@@ -139,6 +140,7 @@ export async function runMigrations(): Promise<string[]> {
         '007_p0_security_and_rls_hardening.sql',
         '008_p0_rls_hardening.sql',
         '009_p0_rls_role_grant.sql',
+        '010_phase1_porter_and_defaults.sql',
       ];
 
   // Query existing schema_migrations if the table has already been created by 001_initial_schema.sql

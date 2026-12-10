@@ -27,6 +27,7 @@ const MIGRATION_FILES = [
   '007_p0_security_and_rls_hardening.sql',
   '008_p0_rls_hardening.sql',
   '009_p0_rls_role_grant.sql',
+  '010_phase1_porter_and_defaults.sql',
 ] as const;
 
 const ALL_RLS_TABLES = [

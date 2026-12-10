@@ -13,29 +13,67 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Permitted Android NotificationListenerService for companion ride fare & route filtering.
  * Strictly reads notifications only from driver-enabled packages while active and server-entitled.
- * API 24–36 safe (no java.time.Instant), non-blocking 1–5s Handler.postDelayed dispatch,
- * structured platform-aware fare & pickup/destination extraction, and live connection tracking.
- * Never simulates taps, never uses AccessibilityService, and never auto-accepts rides.
+ *
+ * Phase 1 hardening:
+ * - Supports Uber, Rapido (+ alias), Ola, Namma Yatri, inDrive, and Porter Partner.
+ * - Handles notification updates, removals (cancelling pending delayed alerts), and grouped summaries.
+ * - Cancels all pending delayed alerts immediately when assistant is turned OFF.
+ * - Records strictly sanitized diagnostic counters (zero raw notification content or PII logged).
+ * - Never simulates taps, never uses AccessibilityService, and never auto-accepts rides.
  */
 class RideNotificationListenerService : NotificationListenerService() {
     companion object {
         @Volatile
         var isListenerConnected: Boolean = false
             private set
+
+        @Volatile
+        private var activeListener: RideNotificationListenerService? = null
+
+        /**
+         * Immediately cancels all pending delayed alert runnables (called when assistant turns OFF,
+         * entitlement expires, or device reboots).
+         */
+        fun cancelAllPendingAlerts() {
+            activeListener?.cancelPendingAlertsInternal()
+        }
     }
 
     private val recentFingerprints = ConcurrentHashMap<String, Long>()
+    private val pendingAlertsByKey = ConcurrentHashMap<String, Runnable>()
     private val dedupeWindowMs = 30_000L
     private val dispatchHandler = Handler(Looper.getMainLooper())
 
+    private fun cancelPendingAlertsInternal() {
+        val keys = pendingAlertsByKey.keys.toList()
+        for (k in keys) {
+            pendingAlertsByKey.remove(k)?.let { runnable ->
+                dispatchHandler.removeCallbacks(runnable)
+            }
+        }
+        dispatchHandler.removeCallbacksAndMessages(null)
+    }
+
     override fun onListenerConnected() {
         super.onListenerConnected()
+        activeListener = this
         isListenerConnected = true
     }
 
     override fun onListenerDisconnected() {
         isListenerConnected = false
+        cancelPendingAlertsInternal()
+        if (activeListener === this) {
+            activeListener = null
+        }
         super.onListenerDisconnected()
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        val key = sbn?.key ?: return
+        pendingAlertsByKey.remove(key)?.let { runnable ->
+            dispatchHandler.removeCallbacks(runnable)
+        }
     }
 
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
@@ -50,6 +88,7 @@ class RideNotificationListenerService : NotificationListenerService() {
 
         if (!RideAssistConfigStore.isAssistantActive(this)) return
         if (!RideAssistConfigStore.hasValidEntitlement(this)) {
+            cancelPendingAlertsInternal()
             RideAssistConfigStore.setAssistantActive(this, false)
             if (RideAssistForegroundService.isRunning) {
                 stopService(Intent(this, RideAssistForegroundService::class.java))
@@ -58,22 +97,27 @@ class RideNotificationListenerService : NotificationListenerService() {
         }
 
         val enabledPackages = RideAssistConfigStore.getEnabledPackages(this)
-        val pkgLower = pkg.lowercase(Locale.US)
-        if (!enabledPackages.any { it.equals(pkgLower, ignoreCase = true) }) return
+        if (!RideAssistFareParser.matchesEnabledPackages(pkg, enabledPackages)) return
 
         val extras = sbn.notification.extras
         val title = extras?.getCharSequence(Notification.EXTRA_TITLE)?.toString()
         val bigText = extras?.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
         val regularText = extras?.getCharSequence(Notification.EXTRA_TEXT)?.toString()
         val subText = extras?.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString()
+        val summaryText = extras?.getCharSequence(Notification.EXTRA_SUMMARY_TEXT)?.toString()
+        val tickerText = sbn.notification.tickerText?.toString()
         val textLines = extras?.getCharSequenceArray(Notification.EXTRA_TEXT_LINES)
             ?.mapNotNull { it?.toString()?.trim()?.takeIf { s -> s.isNotEmpty() } }
             ?.joinToString("\n")
-        val bodyParts = listOfNotNull(
-            bigText?.takeIf { it.isNotBlank() } ?: regularText?.takeIf { it.isNotBlank() },
-            textLines?.takeIf { it.isNotBlank() && it != bigText && it != regularText },
-            subText?.takeIf { it.isNotBlank() }
-        )
+
+        val bodyParts = linkedSetOf<String>()
+        (bigText?.takeIf { it.isNotBlank() } ?: regularText?.takeIf { it.isNotBlank() })?.let { bodyParts.add(it.trim()) }
+        textLines?.takeIf { it.isNotBlank() }?.let { bodyParts.add(it.trim()) }
+        subText?.takeIf { it.isNotBlank() }?.let { bodyParts.add(it.trim()) }
+        summaryText?.takeIf { it.isNotBlank() }?.let { bodyParts.add(it.trim()) }
+        if (bodyParts.isEmpty()) {
+            tickerText?.takeIf { it.isNotBlank() }?.let { bodyParts.add(it.trim()) }
+        }
         val combinedBody = bodyParts.joinToString("\n").ifBlank { null }
 
         val now = System.currentTimeMillis()
@@ -93,9 +137,14 @@ class RideNotificationListenerService : NotificationListenerService() {
             fromLocation = fromLocation,
             toLocation = toLocation
         )
-        val fareInr = parsed.detectedFareInr ?: return
 
-        // Periodically prune stale fingerprints safely without API 24+ collection surprises
+        val fareInr = parsed.detectedFareInr
+        if (fareInr == null) {
+            RideAssistConfigStore.recordDiagnosticEvent(this, parsed.parsingStatus, parsed.platformSlug, now)
+            return
+        }
+
+        // Periodically prune stale fingerprints safely on API 24–35
         if (recentFingerprints.size > 200) {
             val iter = recentFingerprints.entries.iterator()
             while (iter.hasNext()) {
@@ -106,14 +155,24 @@ class RideNotificationListenerService : NotificationListenerService() {
             }
         }
 
+        val pkgLower = pkg.lowercase(Locale.US)
+        val farePaise = RideAssistFareParser.toPaise(fareInr)
         val pickupFingerprint = parsed.pickupLocation?.lowercase(Locale.US)?.take(40).orEmpty()
         val dropFingerprint = parsed.destinationLocation?.lowercase(Locale.US)?.take(40).orEmpty()
-        val fingerprint = "$pkgLower|${String.format(Locale.US, "%.2f", fareInr)}|$pickupFingerprint|$dropFingerprint"
+        val fingerprint = "$pkgLower|$farePaise|$pickupFingerprint|$dropFingerprint"
         val lastSeen = recentFingerprints[fingerprint]
         if (lastSeen != null && (now - lastSeen) < dedupeWindowMs) {
+            RideAssistConfigStore.recordDiagnosticEvent(
+                this,
+                ParsingStatus.DUPLICATE_NOTIFICATION,
+                parsed.platformSlug,
+                now
+            )
             return
         }
         recentFingerprints[fingerprint] = now
+
+        RideAssistConfigStore.recordDiagnosticEvent(this, parsed.parsingStatus, parsed.platformSlug, now)
 
         val fareEligible = RideAssistFareParser.isEligible(fareInr, minFare, comparisonMethod)
         val routePasses = parsed.routeMatchStatus == RouteMatchStatus.NOT_APPLICABLE ||
@@ -142,12 +201,19 @@ class RideNotificationListenerService : NotificationListenerService() {
         }
         RideAssistEventBus.emit("RideAssistNotificationDetected", eventPayload)
 
+        val notifKey = sbn.key ?: fingerprint
+        // If this notification updated an existing key, cancel any previous pending alert before scheduling
+        pendingAlertsByKey.remove(notifKey)?.let { prev ->
+            dispatchHandler.removeCallbacks(prev)
+        }
+
         if (finalEligible) {
             val delayMs = delaySeconds.coerceIn(1, 5) * 1000L
-            // Non-blocking scheduled alert dispatch: never blocks NotificationListenerService binder thread
-            dispatchHandler.postDelayed({
-                if (!RideAssistConfigStore.isAssistantActive(this)) return@postDelayed
-                if (!RideAssistConfigStore.hasValidEntitlement(this)) return@postDelayed
+            lateinit var scheduledRunnable: Runnable
+            scheduledRunnable = Runnable {
+                pendingAlertsByKey.remove(notifKey, scheduledRunnable)
+                if (!RideAssistConfigStore.isAssistantActive(this)) return@Runnable
+                if (!RideAssistConfigStore.hasValidEntitlement(this)) return@Runnable
 
                 RideAssistAlertNotifier.postEligibleRideAlert(
                     context = this,
@@ -158,7 +224,6 @@ class RideNotificationListenerService : NotificationListenerService() {
                     dropInfo = parsed.destinationLocation
                 )
 
-                // Safe in-process alert dispatch to running overlay without background startService() crash risk
                 RideAssistForegroundService.dispatchAlertToRunningOverlay(
                     platformName = parsed.platformName,
                     packageName = pkg,
@@ -166,13 +231,19 @@ class RideNotificationListenerService : NotificationListenerService() {
                     pickupInfo = parsed.pickupLocation,
                     dropInfo = parsed.destinationLocation
                 )
-            }, delayMs)
+            }
+            pendingAlertsByKey[notifKey] = scheduledRunnable
+            // Non-blocking scheduled alert dispatch: never blocks NotificationListenerService binder thread
+            dispatchHandler.postDelayed(scheduledRunnable, delayMs)
         }
     }
 
     override fun onDestroy() {
         isListenerConnected = false
-        dispatchHandler.removeCallbacksAndMessages(null)
+        cancelPendingAlertsInternal()
+        if (activeListener === this) {
+            activeListener = null
+        }
         super.onDestroy()
     }
 }

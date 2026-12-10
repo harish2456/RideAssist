@@ -1,5 +1,5 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
-import { UI_PREF_KEYS } from '../src/constants/config';
+import { SUPPORTED_PLATFORM_CATALOG, UI_PREF_KEYS } from '../src/constants/config';
 import {
   evaluateRouteMatch,
   extractRouteLocations,
@@ -9,6 +9,7 @@ import {
   formatInr,
   isFareEligible,
   normalizeIndianPhoneInput,
+  toPaise,
 } from '../src/utils/fareFilter';
 import { SecureTokenVault } from '../src/storage/secureVault';
 import { rideAssistApi } from '../src/services/api';
@@ -82,6 +83,16 @@ describe('RideAssist Mobile Unit & P0 Store Verification', () => {
 
     expect(isFareEligible(null, 300)).toBe(false);
     expect(isFareEligible(Number.NaN, 300)).toBe(false);
+    expect(isFareEligible(0, 300, 'gte')).toBe(false);
+    expect(isFareEligible(-50, 300, 'gte')).toBe(false);
+    expect(isFareEligible(300, 0, 'gte')).toBe(false);
+    expect(isFareEligible(300, -100, 'gte')).toBe(false);
+    expect(isFareEligible(300, 50001, 'gte')).toBe(false);
+    expect(toPaise(299.99)).toBe(29999);
+    expect(toPaise(300.0)).toBe(30000);
+    expect(isFareEligible(300.01, 300, 'gt')).toBe(true);
+    expect(isFareEligible(300.01, 300, 'eq')).toBe(false);
+    expect(SUPPORTED_PLATFORM_CATALOG.map((p) => p.slug)).toContain('porter');
     expect(formatComparisonSymbol('gte')).toBe('≥');
     expect(formatComparisonSymbol('gt')).toBe('>');
     expect(formatComparisonSymbol('eq')).toBe('=');

@@ -9,6 +9,17 @@ import {
 interface RideAssistNativeModuleSpec {
   getAppConfig(): Promise<{ apiBaseUrl: string; appEnv: string }>;
   getPermissionStatus(): Promise<AndroidPermissionStatus>;
+  getDiagnosticSummary?(): Promise<{
+    validCount: number;
+    incompleteCount: number;
+    unsupportedCount: number;
+    promotionalCount: number;
+    invalidFareCount: number;
+    duplicateCount: number;
+    lastStatus: string | null;
+    lastPlatformSlug: string | null;
+    lastTimestampMs: number;
+  }>;
   requestOverlayPermission(): Promise<boolean>;
   openNotificationListenerSettings(): Promise<boolean>;
   requestPostNotificationsPermission(): Promise<boolean>;
@@ -101,6 +112,7 @@ export const RideAssistNative = {
       return {
         overlayPermissionGranted: false,
         notificationListenerGranted: false,
+        notificationListenerConnected: false,
         postNotificationsGranted: false,
         floatingServiceRunning: false,
         entitlementValid: false,
@@ -112,10 +124,20 @@ export const RideAssistNative = {
       return {
         overlayPermissionGranted: false,
         notificationListenerGranted: false,
+        notificationListenerConnected: false,
         postNotificationsGranted: false,
         floatingServiceRunning: false,
         entitlementValid: false,
       };
+    }
+  },
+
+  async getDiagnosticSummary() {
+    if (!nativeModule || !nativeModule.getDiagnosticSummary) return null;
+    try {
+      return await nativeModule.getDiagnosticSummary();
+    } catch {
+      return null;
     }
   },
 

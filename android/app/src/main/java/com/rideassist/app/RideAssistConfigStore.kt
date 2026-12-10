@@ -31,6 +31,18 @@ data class PendingPaymentResult(
     val savedAtMs: Long
 )
 
+data class DiagnosticSummary(
+    val validCount: Int,
+    val incompleteCount: Int,
+    val unsupportedCount: Int,
+    val promotionalCount: Int,
+    val invalidFareCount: Int,
+    val duplicateCount: Int,
+    val lastStatus: String?,
+    val lastPlatformSlug: String?,
+    val lastTimestampMs: Long
+)
+
 object RideAssistConfigStore {
     private const val PREFS = "rideassist_companion_config"
     private const val KEY_MIN_FARE = "minimum_fare_inr"
@@ -46,6 +58,17 @@ object RideAssistConfigStore {
     private const val KEY_SOUND_ENABLED = "sound_alerts_enabled"
     private const val KEY_VIBRATION_ENABLED = "vibration_alerts_enabled"
     private const val KEY_ACTIVE_USER_ID = "active_driver_user_id"
+    private const val KEY_OVERLAY_X = "overlay_pos_x"
+    private const val KEY_OVERLAY_Y = "overlay_pos_y"
+    private const val KEY_DIAG_VALID = "diag_valid_count"
+    private const val KEY_DIAG_INCOMPLETE = "diag_incomplete_count"
+    private const val KEY_DIAG_UNSUPPORTED = "diag_unsupported_count"
+    private const val KEY_DIAG_PROMO = "diag_promo_count"
+    private const val KEY_DIAG_INVALID_FARE = "diag_invalid_fare_count"
+    private const val KEY_DIAG_DUPLICATE = "diag_duplicate_count"
+    private const val KEY_DIAG_LAST_STATUS = "diag_last_status"
+    private const val KEY_DIAG_LAST_PLATFORM = "diag_last_platform"
+    private const val KEY_DIAG_LAST_TS = "diag_last_ts"
 
     private const val KEY_ENT_VERSION = "ent_version"
     private const val KEY_ENT_ALGO = "ent_algo"
@@ -153,10 +176,72 @@ object RideAssistConfigStore {
 
     fun setAssistantActive(context: Context, active: Boolean) {
         prefs(context).edit().putBoolean(KEY_ASSISTANT_ACTIVE, active).apply()
+        if (!active) {
+            RideNotificationListenerService.cancelAllPendingAlerts()
+        }
     }
 
     fun setFloatingEnabled(context: Context, enabled: Boolean) {
         prefs(context).edit().putBoolean(KEY_FLOATING_ENABLED, enabled).apply()
+    }
+
+    fun saveOverlayPosition(context: Context, x: Int, y: Int) {
+        prefs(context).edit()
+            .putInt(KEY_OVERLAY_X, x)
+            .putInt(KEY_OVERLAY_Y, y)
+            .apply()
+    }
+
+    fun getOverlayPositionX(context: Context, defaultX: Int): Int {
+        val p = prefs(context)
+        return if (p.contains(KEY_OVERLAY_X)) p.getInt(KEY_OVERLAY_X, defaultX) else defaultX
+    }
+
+    fun getOverlayPositionY(context: Context, defaultY: Int): Int {
+        val p = prefs(context)
+        return if (p.contains(KEY_OVERLAY_Y)) p.getInt(KEY_OVERLAY_Y, defaultY) else defaultY
+    }
+
+    /**
+     * Records strictly sanitized diagnostic counters (zero raw notification text, names, phones, or PII).
+     */
+    fun recordDiagnosticEvent(
+        context: Context,
+        status: ParsingStatus,
+        platformSlug: String,
+        timestampMs: Long = System.currentTimeMillis()
+    ) {
+        val p = prefs(context)
+        val countKey = when (status) {
+            ParsingStatus.VALID_RIDE_OPPORTUNITY -> KEY_DIAG_VALID
+            ParsingStatus.INCOMPLETE_NOTIFICATION -> KEY_DIAG_INCOMPLETE
+            ParsingStatus.UNSUPPORTED_FORMAT -> KEY_DIAG_UNSUPPORTED
+            ParsingStatus.PROMOTIONAL_NOTIFICATION -> KEY_DIAG_PROMO
+            ParsingStatus.INVALID_FARE -> KEY_DIAG_INVALID_FARE
+            ParsingStatus.DUPLICATE_NOTIFICATION -> KEY_DIAG_DUPLICATE
+        }
+        val nextCount = p.getInt(countKey, 0) + 1
+        p.edit()
+            .putInt(countKey, nextCount)
+            .putString(KEY_DIAG_LAST_STATUS, status.wireValue)
+            .putString(KEY_DIAG_LAST_PLATFORM, platformSlug.take(32))
+            .putLong(KEY_DIAG_LAST_TS, timestampMs)
+            .apply()
+    }
+
+    fun getDiagnosticSummary(context: Context): DiagnosticSummary {
+        val p = prefs(context)
+        return DiagnosticSummary(
+            validCount = p.getInt(KEY_DIAG_VALID, 0),
+            incompleteCount = p.getInt(KEY_DIAG_INCOMPLETE, 0),
+            unsupportedCount = p.getInt(KEY_DIAG_UNSUPPORTED, 0),
+            promotionalCount = p.getInt(KEY_DIAG_PROMO, 0),
+            invalidFareCount = p.getInt(KEY_DIAG_INVALID_FARE, 0),
+            duplicateCount = p.getInt(KEY_DIAG_DUPLICATE, 0),
+            lastStatus = p.getString(KEY_DIAG_LAST_STATUS, null),
+            lastPlatformSlug = p.getString(KEY_DIAG_LAST_PLATFORM, null),
+            lastTimestampMs = p.getLong(KEY_DIAG_LAST_TS, 0L)
+        )
     }
 
     /**
@@ -297,6 +382,7 @@ object RideAssistConfigStore {
     }
 
     fun clearEntitlementLease(context: Context) {
+        RideNotificationListenerService.cancelAllPendingAlerts()
         prefs(context).edit()
             .remove(KEY_ENT_VERSION)
             .remove(KEY_ENT_ALGO)

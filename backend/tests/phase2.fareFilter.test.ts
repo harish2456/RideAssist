@@ -78,9 +78,11 @@ describe('Phase 2C — Fare Filtering Engine & IST Timezone Tests', () => {
     const packages: Array<[string, string]> = [
       ['com.ubercab.driver', 'uber'],
       ['com.rapido.rider', 'rapido'],
+      ['com.rapido.captain', 'rapido'],
       ['in.juspay.nammayatripartner', 'namma_yatri'],
       ['com.olacabs.oladriver', 'ola'],
       ['sinet.startup.inDriver', 'indrive'],
+      ['com.theporter.android.driverapp', 'porter'],
     ];
 
     for (const [pkg, expectedSlug] of packages) {

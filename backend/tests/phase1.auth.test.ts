@@ -277,7 +277,7 @@ describe('RideAssist Phase 1 — Backend Architecture, Schema & Auth Tests', () 
     expect(profileRes.status).toBe(200);
     expect(profileRes.body.data.profileCompleted).toBe(true);
     expect(profileRes.body.data.profile.fullName).toBe('Ramesh Kumar');
-    expect(profileRes.body.data.preferredPlatforms.length).toBe(5);
+    expect(profileRes.body.data.preferredPlatforms.length).toBe(6);
     expect(
       profileRes.body.data.preferredPlatforms.every(
         (p: { notificationFormatVerified: boolean }) => p.notificationFormatVerified === false

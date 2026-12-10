@@ -1,5 +1,12 @@
 import { FareComparisonMethod, RouteMatchStatus } from '../types';
 
+export function toPaise(amountInr: number): number {
+  return Math.round(amountInr * 100);
+}
+
+/**
+ * Exact integer-paise monetary comparison matching Kotlin RideAssistFareParser and Backend fareFilter.ts.
+ */
 export function isFareEligible(
   detectedFareInr: number | null | undefined,
   minimumFareInr: number,
@@ -11,18 +18,21 @@ export function isFareEligible(
     !Number.isFinite(detectedFareInr) ||
     !Number.isFinite(minimumFareInr) ||
     detectedFareInr <= 0 ||
-    minimumFareInr < 0
+    detectedFareInr > 50000 ||
+    minimumFareInr < 1 ||
+    minimumFareInr > 50000
   ) {
     return false;
   }
-  const normalized = Math.round(detectedFareInr * 100) / 100;
+  const farePaise = toPaise(detectedFareInr);
+  const minPaise = toPaise(minimumFareInr);
   if (comparisonMethod === 'gt') {
-    return normalized > minimumFareInr;
+    return farePaise > minPaise;
   }
   if (comparisonMethod === 'eq') {
-    return Math.abs(normalized - minimumFareInr) < 0.005;
+    return farePaise === minPaise;
   }
-  return normalized >= minimumFareInr;
+  return farePaise >= minPaise;
 }
 
 export function formatComparisonSymbol(method: FareComparisonMethod): string {

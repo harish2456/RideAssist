@@ -391,7 +391,12 @@ export async function ingestRideNotification(userId: string, input: IngestRideNo
       : 'filtered_below_min';
 
     const hasFullRoute = Boolean(normalizedPickup && normalizedDrop);
-    const parsingStatus = hasFullRoute ? 'parsed_full' : 'parsed_fare_only';
+    const parsingStatus =
+      routeEval.status === 'route_info_unavailable'
+        ? 'incomplete_notification'
+        : hasFullRoute || !prefs.locationFilterEnabled
+          ? 'valid_ride_opportunity'
+          : 'incomplete_notification';
     const extractionConfidence = hasFullRoute ? 0.9 : normalizedPickup || normalizedDrop ? 0.75 : 0.6;
 
     const notifRes = await client.query<{ id: string; received_at: Date }>(

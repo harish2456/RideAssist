@@ -164,6 +164,17 @@ export const HomeDashboardScreen: React.FC = () => {
 
         {dataError ? <ErrorState message={dataError} onRetry={refreshAll} /> : null}
 
+        {RideAssistNative.isAvailable() &&
+        isAssistantActive &&
+        androidPermissions.notificationListenerGranted &&
+        androidPermissions.notificationListenerConnected === false ? (
+          <InfoBanner
+            tone="warning"
+            title="Notification Listener Disconnected"
+            description="Android has not bound RideAssist's notification listener. Toggle RideAssist in Notification Access settings to restore live ride alerts."
+          />
+        ) : null}
+
         {/* 2 & 3. Prominent Floating-Style ASSISTANT ACTIVE Button & Native Service Status */}
         <Card style={{ gap: spacing.sm }}>
           <View style={styles.rowBetween}>

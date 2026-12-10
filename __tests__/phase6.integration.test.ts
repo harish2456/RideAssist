@@ -97,6 +97,7 @@ describe('Phase 6 — Mobile 24-Screen Coverage, Native Bridge & Security Static
     const expectedMethods = [
       'getAppConfig',
       'getPermissionStatus',
+      'getDiagnosticSummary',
       'requestOverlayPermission',
       'openNotificationListenerSettings',
       'requestPostNotificationsPermission',
@@ -138,5 +139,9 @@ describe('Phase 6 — Mobile 24-Screen Coverage, Native Bridge & Security Static
         expect(content).not.toMatch(/import\s+java\.time\.Instant|Instant\.ofEpochMilli|Instant\.now/);
       }
     }
+
+    const manifest = fs.readFileSync(path.join(rootDir, 'android/app/src/main/AndroidManifest.xml'), 'utf8');
+    expect(manifest).toContain('com.theporter.android.driverapp');
+    expect(fs.existsSync(path.join(ktDir, 'AuthorizedPlatformBoundary.kt'))).toBe(true);
   });
 });

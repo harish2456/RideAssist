@@ -154,7 +154,7 @@ describe('Phase 6 — Complete End-to-End Journeys (A–F), OWASP Security & Per
     expect(verifySignedEntitlementLease(subRes.body.data.entitlement, 1000).valid).toBe(true);
     expect(prefsRes.status).toBe(200);
     expect(platsRes.status).toBe(200);
-    expect(platsRes.body.data).toHaveLength(5);
+    expect(platsRes.body.data).toHaveLength(6);
     expect(analyticsRes.status).toBe(200);
     expect(analyticsRes.body.data.daily.verifiedEarningsInr).toBeNull();
   });

@@ -38,6 +38,12 @@ const KNOWN_PLATFORMS: PlatformIdentity[] = [
     packageName: 'sinet.startup.inDriver',
     notificationFormatVerified: false,
   },
+  {
+    slug: 'porter',
+    name: 'Porter Partner',
+    packageName: 'com.theporter.android.driverapp',
+    notificationFormatVerified: false,
+  },
 ];
 
 const PACKAGE_ALIASES: Record<string, string> = {
@@ -47,6 +53,7 @@ const PACKAGE_ALIASES: Record<string, string> = {
   'in.juspay.nammayatripartner': 'namma_yatri',
   'com.olacabs.oladriver': 'ola',
   'sinet.startup.indriver': 'indrive',
+  'com.theporter.android.driverapp': 'porter',
 };
 
 const NON_RIDE_NOTIFICATION_PATTERNS: RegExp[] = [
@@ -110,15 +117,31 @@ export interface FareExtractionResult {
  * distances (500m, 12 km), ETAs (5 min), sector numbers (Sector 45), promo bonuses,
  * and standalone surge add-ons (+₹50) when a total/fare amount is present.
  */
+export function toPaise(amountInr: number): number {
+  return Math.round(amountInr * 100);
+}
+
+/**
+ * Strips phone numbers (+91 9876543210, 9876543210, 080-12345678) before fare regex evaluation
+ * so contact numbers can never be misclassified as INR fares.
+ */
+function stripPhoneNumbersForFareParsing(text: string): string {
+  return text
+    .replace(/(?:\+91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}\b/g, ' ')
+    .replace(/\b\d{10,12}\b/g, ' ');
+}
+
 export function extractFareFromNotificationText(title?: string, body?: string): FareExtractionResult {
-  const text = `${title ?? ''} ${body ?? ''}`.replace(/\s+/g, ' ').trim();
-  if (!text) {
+  const rawText = `${title ?? ''} ${body ?? ''}`.replace(/\s+/g, ' ').trim();
+  if (!rawText) {
     return { valid: false, fareInr: null, reason: 'EMPTY_NOTIFICATION_TEXT' };
   }
 
   if (isNonRideNotification(title, body)) {
     return { valid: false, fareInr: null, reason: 'NON_RIDE_PROMO_OR_SUMMARY_NOTIFICATION' };
   }
+
+  const text = stripPhoneNumbersForFareParsing(rawText);
 
   // 1. Highest priority: explicitly labeled total/fare/offer amounts
   // Reject percentage discounts ("Festive offer 50% off"), trip counts ("Total 5 trips"), and negative values ("Fare -50")
@@ -187,12 +210,21 @@ export function extractFareFromNotificationText(title?: string, body?: string): 
 
 export type FareComparisonMethod = 'gte' | 'gt' | 'eq';
 export type RouteMatchStatus = 'not_applicable' | 'matched' | 'mismatch' | 'route_info_unavailable';
+export type NotificationParsingStatus =
+  | 'valid_ride_opportunity'
+  | 'incomplete_notification'
+  | 'unsupported_format'
+  | 'promotional_notification'
+  | 'invalid_fare'
+  | 'duplicate_notification';
 
 export interface FareEvaluationResult {
   valid: boolean;
   isEligible: boolean;
   detectedFareInr: number | null;
+  detectedFarePaise?: number | null;
   minimumFareInr: number;
+  minimumFarePaise?: number;
   comparisonMethod: FareComparisonMethod;
   reason: string;
 }
@@ -214,38 +246,46 @@ export function evaluateFareThreshold(
       valid: false,
       isEligible: false,
       detectedFareInr: null,
+      detectedFarePaise: null,
       minimumFareInr,
       comparisonMethod,
       reason: 'INVALID_FARE_VALUE',
     };
   }
 
-  if (!Number.isFinite(minimumFareInr) || minimumFareInr < 0) {
+  if (!Number.isFinite(minimumFareInr) || minimumFareInr < 1 || minimumFareInr > 50000) {
     return {
       valid: false,
       isEligible: false,
       detectedFareInr,
+      detectedFarePaise: null,
       minimumFareInr,
       comparisonMethod,
       reason: 'INVALID_MINIMUM_FARE',
     };
   }
 
-  const normalizedFare = Math.round(detectedFareInr * 100) / 100;
+  // Exact integer paise arithmetic avoids IEEE-754 floating-point comparison drift
+  const farePaise = toPaise(detectedFareInr);
+  const minPaise = toPaise(minimumFareInr);
+  const normalizedFare = farePaise / 100;
+
   let isEligible = false;
   if (comparisonMethod === 'gt') {
-    isEligible = normalizedFare > minimumFareInr;
+    isEligible = farePaise > minPaise;
   } else if (comparisonMethod === 'eq') {
-    isEligible = Math.abs(normalizedFare - minimumFareInr) < 0.005;
+    isEligible = farePaise === minPaise;
   } else {
-    isEligible = normalizedFare >= minimumFareInr;
+    isEligible = farePaise >= minPaise;
   }
 
   return {
     valid: true,
     isEligible,
     detectedFareInr: normalizedFare,
+    detectedFarePaise: farePaise,
     minimumFareInr,
+    minimumFarePaise: minPaise,
     comparisonMethod,
     reason: isEligible ? 'MEETS_FARE_FILTER' : 'DOES_NOT_MEET_FARE_FILTER',
   };

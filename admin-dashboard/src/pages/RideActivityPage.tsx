@@ -113,6 +113,7 @@ export const RideActivityPage: React.FC = () => {
           <option value="Namma Yatri">Namma Yatri</option>
           <option value="Ola">Ola</option>
           <option value="inDrive">inDrive</option>
+          <option value="Porter">Porter</option>
         </select>
 
         <select

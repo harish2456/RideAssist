@@ -148,6 +148,21 @@ const DEFAULT_PLATFORMS: SupportedPlatform[] = [
     connectionStatus: 'disabled',
     lastEventAt: null,
   },
+  {
+    platformId: 'porter',
+    slug: 'porter',
+    name: 'Porter Partner',
+    androidPackageName: 'com.theporter.android.driverapp',
+    integrationMode: 'notification_listener',
+    notificationFormatVerified: false,
+    integrationDisclosure:
+      'Independent notification-listener companion. Driver manually reviews and accepts orders in Porter Partner.',
+    brandColor: '#1D4ED8',
+    isEnabled: false,
+    notificationPermissionGranted: false,
+    connectionStatus: 'disabled',
+    lastEventAt: null,
+  },
 ];
 
 async function persistFilterPreferencesLocally(

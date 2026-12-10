@@ -9,11 +9,18 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.location.Geocoder
 import android.location.Location
+import android.location.LocationListener
 import android.location.LocationManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.CancellationSignal
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
 import java.util.Locale
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import com.facebook.react.bridge.ActivityEventListener
@@ -24,6 +31,8 @@ import com.facebook.react.bridge.ReactApplicationContext
 import com.facebook.react.bridge.ReactContextBaseJavaModule
 import com.facebook.react.bridge.ReactMethod
 import com.facebook.react.bridge.ReadableMap
+import com.facebook.react.modules.core.PermissionAwareActivity
+import com.facebook.react.modules.core.PermissionListener
 
 class RideAssistModule(private val reactContext: ReactApplicationContext) :
     ReactContextBaseJavaModule(reactContext) {
@@ -35,6 +44,7 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
     }
 
     private var pendingPaymentPromise: Promise? = null
+    private val ioExecutor = Executors.newSingleThreadExecutor()
 
     private val activityListener: ActivityEventListener = object : BaseActivityEventListener() {
         override fun onActivityResult(activity: Activity?, requestCode: Int, resultCode: Int, data: Intent?) {
@@ -69,6 +79,7 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
         RideAssistEventBus.detach()
         pendingPaymentPromise?.reject("MODULE_INVALIDATED", "Activity context closed.")
         pendingPaymentPromise = null
+        ioExecutor.shutdownNow()
         super.invalidate()
     }
 
@@ -135,13 +146,48 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
     }
 
     @ReactMethod
+    fun getDiagnosticSummary(promise: Promise) {
+        val summary = RideAssistConfigStore.getDiagnosticSummary(reactContext)
+        val map = Arguments.createMap().apply {
+            putInt("validCount", summary.validCount)
+            putInt("incompleteCount", summary.incompleteCount)
+            putInt("unsupportedCount", summary.unsupportedCount)
+            putInt("promotionalCount", summary.promotionalCount)
+            putInt("invalidFareCount", summary.invalidFareCount)
+            putInt("duplicateCount", summary.duplicateCount)
+            if (summary.lastStatus != null) putString("lastStatus", summary.lastStatus) else putNull("lastStatus")
+            if (summary.lastPlatformSlug != null) putString("lastPlatformSlug", summary.lastPlatformSlug) else putNull("lastPlatformSlug")
+            putDouble("lastTimestampMs", summary.lastTimestampMs.toDouble())
+        }
+        promise.resolve(map)
+    }
+
+    @ReactMethod
     fun requestLocationPermission(promise: Promise) {
         if (hasLocationPermission()) {
             promise.resolve(true)
             return
         }
         val activity = currentActivity
-        if (activity != null) {
+        if (activity is PermissionAwareActivity) {
+            val resolved = AtomicBoolean(false)
+            val listener = PermissionListener { requestCode, _, grantResults ->
+                if (requestCode != REQUEST_LOCATION_PERMISSION) return@PermissionListener false
+                val granted = grantResults.any { it == PackageManager.PERMISSION_GRANTED } || hasLocationPermission()
+                if (resolved.compareAndSet(false, true)) {
+                    promise.resolve(granted)
+                }
+                true
+            }
+            activity.requestPermissions(
+                arrayOf(
+                    Manifest.permission.ACCESS_COARSE_LOCATION,
+                    Manifest.permission.ACCESS_FINE_LOCATION
+                ),
+                REQUEST_LOCATION_PERMISSION,
+                listener
+            )
+        } else if (activity != null) {
             ActivityCompat.requestPermissions(
                 activity,
                 arrayOf(
@@ -150,7 +196,7 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
                 ),
                 REQUEST_LOCATION_PERMISSION
             )
-            promise.resolve(true)
+            promise.resolve(hasLocationPermission())
         } else {
             promise.resolve(false)
         }
@@ -158,7 +204,9 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
 
     /**
      * One-shot current location lookup executed ONLY when explicitly requested by the driver
-     * after location permission is granted. Never polls or tracks location in the background.
+     * after location permission is granted. Requests a fresh fix off the RN thread when cached
+     * location is missing or stale (> 5 min), runs reverse Geocoder off the main thread, and
+     * never inserts unmatchable coordinate text.
      */
     @SuppressLint("MissingPermission")
     @ReactMethod
@@ -167,64 +215,131 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
             promise.reject("LOCATION_PERMISSION_REQUIRED", "Grant location permission to use your current location.")
             return
         }
+
+        val resolved = AtomicBoolean(false)
+        fun finishWithLocation(loc: Location?) {
+            if (loc == null) {
+                if (resolved.compareAndSet(false, true)) {
+                    promise.reject(
+                        "LOCATION_UNAVAILABLE",
+                        "Current GPS fix is not yet available. Ensure device Location/GPS is enabled or type your area manually."
+                    )
+                }
+                return
+            }
+            ioExecutor.execute {
+                var label: String? = null
+                try {
+                    if (Geocoder.isPresent()) {
+                        val geocoder = Geocoder(reactContext, Locale.getDefault())
+                        @Suppress("DEPRECATION")
+                        val addresses = geocoder.getFromLocation(loc.latitude, loc.longitude, 1)
+                        val addr = addresses?.firstOrNull()
+                        if (addr != null) {
+                            val parts = listOfNotNull(
+                                addr.subLocality?.takeIf { it.isNotBlank() },
+                                addr.locality?.takeIf { it.isNotBlank() },
+                                addr.subAdminArea?.takeIf { it.isNotBlank() }
+                            ).distinct()
+                            if (parts.isNotEmpty()) {
+                                label = parts.joinToString(", ")
+                            }
+                        }
+                    }
+                } catch (_: Exception) {
+                    label = null
+                }
+
+                if (resolved.compareAndSet(false, true)) {
+                    if (!label.isNullOrBlank()) {
+                        promise.resolve(label)
+                    } else {
+                        promise.reject(
+                            "LOCATION_GEOCODE_UNAVAILABLE",
+                            "GPS fix found, but area name could not be resolved offline. Please type your pickup or destination locality manually."
+                        )
+                    }
+                }
+            }
+        }
+
         try {
             val lm = reactContext.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+            val nowMs = System.currentTimeMillis()
+            val maxAgeMs = 5 * 60 * 1000L
             val providers = listOf(
                 LocationManager.GPS_PROVIDER,
                 LocationManager.NETWORK_PROVIDER,
                 LocationManager.PASSIVE_PROVIDER
             )
-            var best: Location? = null
+            var bestFresh: Location? = null
             for (provider in providers) {
                 if (!lm.isProviderEnabled(provider)) continue
-                val loc = try {
-                    lm.getLastKnownLocation(provider)
-                } catch (_: Exception) {
-                    null
-                }
-                if (loc != null && (best == null || loc.accuracy < best.accuracy)) {
-                    best = loc
+                val loc = try { lm.getLastKnownLocation(provider) } catch (_: Exception) { null }
+                if (loc != null && (nowMs - loc.time) <= maxAgeMs) {
+                    if (bestFresh == null || loc.accuracy < bestFresh.accuracy) {
+                        bestFresh = loc
+                    }
                 }
             }
-            if (best == null) {
-                promise.reject(
-                    "LOCATION_UNAVAILABLE",
-                    "Current GPS fix is not yet available. Ensure device Location/GPS is enabled or type your area manually."
-                )
+
+            if (bestFresh != null) {
+                finishWithLocation(bestFresh)
                 return
             }
 
-            var resolvedLabel: String? = null
-            try {
-                if (Geocoder.isPresent()) {
-                    val geocoder = Geocoder(reactContext, Locale.getDefault())
-                    @Suppress("DEPRECATION")
-                    val addresses = geocoder.getFromLocation(best.latitude, best.longitude, 1)
-                    val addr = addresses?.firstOrNull()
-                    if (addr != null) {
-                        val parts = listOfNotNull(
-                            addr.subLocality?.takeIf { it.isNotBlank() },
-                            addr.locality?.takeIf { it.isNotBlank() },
-                            addr.subAdminArea?.takeIf { it.isNotBlank() }
-                        ).distinct()
-                        if (parts.isNotEmpty()) {
-                            resolvedLabel = parts.joinToString(", ")
-                        }
-                    }
-                }
-            } catch (_: Exception) {
-                // Fallback cleanly to formatted coordinates when reverse geocoder is offline
+            val activeProvider = when {
+                lm.isProviderEnabled(LocationManager.NETWORK_PROVIDER) -> LocationManager.NETWORK_PROVIDER
+                lm.isProviderEnabled(LocationManager.GPS_PROVIDER) -> LocationManager.GPS_PROVIDER
+                else -> null
+            }
+            if (activeProvider == null) {
+                finishWithLocation(null)
+                return
             }
 
-            val label = resolvedLabel ?: String.format(
-                Locale.US,
-                "Current Location (%.4f, %.4f)",
-                best.latitude,
-                best.longitude
-            )
-            promise.resolve(label)
+            val mainHandler = Handler(Looper.getMainLooper())
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val cancelSignal = CancellationSignal()
+                mainHandler.postDelayed({
+                    if (!resolved.get()) {
+                        cancelSignal.cancel()
+                        finishWithLocation(null)
+                    }
+                }, 8000L)
+                lm.getCurrentLocation(activeProvider, cancelSignal, ioExecutor) { location ->
+                    finishWithLocation(location)
+                }
+            } else {
+                val listener = object : LocationListener {
+                    override fun onLocationChanged(location: Location) {
+                        try { lm.removeUpdates(this) } catch (_: Exception) {}
+                        finishWithLocation(location)
+                    }
+                    @Deprecated("Deprecated in Java")
+                    override fun onStatusChanged(provider: String?, status: Int, extras: Bundle?) {}
+                    override fun onProviderEnabled(provider: String) {}
+                    override fun onProviderDisabled(provider: String) {}
+                }
+                mainHandler.post {
+                    try {
+                        @Suppress("DEPRECATION")
+                        lm.requestSingleUpdate(activeProvider, listener, Looper.getMainLooper())
+                        mainHandler.postDelayed({
+                            if (!resolved.get()) {
+                                try { lm.removeUpdates(listener) } catch (_: Exception) {}
+                                finishWithLocation(null)
+                            }
+                        }, 8000L)
+                    } catch (_: Exception) {
+                        finishWithLocation(null)
+                    }
+                }
+            }
         } catch (ex: Exception) {
-            promise.reject("LOCATION_ERROR", ex.message ?: "Unable to read current location.")
+            if (resolved.compareAndSet(false, true)) {
+                promise.reject("LOCATION_ERROR", ex.message ?: "Unable to read current location.")
+            }
         }
     }
 
@@ -258,13 +373,29 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
             return
         }
         val activity = currentActivity
-        if (activity != null) {
+        if (activity is PermissionAwareActivity) {
+            val resolved = AtomicBoolean(false)
+            val listener = PermissionListener { requestCode, _, grantResults ->
+                if (requestCode != REQUEST_POST_NOTIFICATIONS) return@PermissionListener false
+                val granted = grantResults.any { it == PackageManager.PERMISSION_GRANTED } ||
+                    RideAssistAlertNotifier.canPostNotifications(reactContext)
+                if (resolved.compareAndSet(false, true)) {
+                    promise.resolve(granted)
+                }
+                true
+            }
+            activity.requestPermissions(
+                arrayOf(Manifest.permission.POST_NOTIFICATIONS),
+                REQUEST_POST_NOTIFICATIONS,
+                listener
+            )
+        } else if (activity != null) {
             ActivityCompat.requestPermissions(
                 activity,
                 arrayOf(Manifest.permission.POST_NOTIFICATIONS),
                 REQUEST_POST_NOTIFICATIONS
             )
-            promise.resolve(true)
+            promise.resolve(RideAssistAlertNotifier.canPostNotifications(reactContext))
         } else {
             promise.resolve(false)
         }
@@ -327,11 +458,12 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
             vibrationAlertsEnabled = vibration
         )
 
+        if (!active) {
+            RideNotificationListenerService.cancelAllPendingAlerts()
+        }
+
         if (RideAssistForegroundService.isRunning) {
-            val intent = Intent(reactContext, RideAssistForegroundService::class.java).apply {
-                action = RideAssistForegroundService.ACTION_REFRESH
-            }
-            reactContext.startService(intent)
+            RideAssistForegroundService.refreshRunningOverlay()
         }
         promise.resolve(true)
     }

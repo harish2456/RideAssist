@@ -15,7 +15,7 @@ import { AppIcon } from '../../components/AppIcon';
 import { useTheme } from '../../context/ThemeContext';
 import { useAppStore } from '../../store/useAppStore';
 import { RideAssistNative } from '../../android/RideAssistNative';
-import { formatInr, isFareEligible } from '../../utils/fareFilter';
+import { formatComparisonSymbol, formatInr, isFareEligible } from '../../utils/fareFilter';
 import { radius, spacing, typography } from '../../theme/theme';
 
 type Props = NativeStackScreenProps<RootStackParamList, 'RideAssistant'>;
@@ -57,6 +57,13 @@ export const RideAssistantScreen: React.FC<Props> = ({ navigation }) => {
     const platformName = selected?.name ?? 'Uber Driver';
     const packageName = selected?.androidPackageName ?? 'com.ubercab.driver';
 
+    const previewPickup = preferences.locationFilterEnabled
+      ? preferences.fromLocation?.trim() || 'Pickup Sample'
+      : 'Pickup Sample';
+    const previewDrop = preferences.locationFilterEnabled
+      ? preferences.toLocation?.trim() || 'Destination Sample'
+      : 'Destination Sample';
+
     setTesting(true);
     try {
       const res = await ingestRideNotification({
@@ -65,8 +72,8 @@ export const RideAssistantScreen: React.FC<Props> = ({ navigation }) => {
         packageName,
         sourceType: 'manual_entry',
         detectedFareInr: fare,
-        pickupInfo: 'Indiranagar Metro',
-        dropInfo: 'Kempegowda Airport',
+        pickupInfo: previewPickup,
+        dropInfo: previewDrop,
         estimatedDistanceKm: 18.2,
         estimatedDurationMin: 38,
       });
@@ -76,18 +83,21 @@ export const RideAssistantScreen: React.FC<Props> = ({ navigation }) => {
           platformName,
           packageName,
           fareInr: fare,
-          pickupInfo: 'Indiranagar Metro',
-          dropInfo: 'Kempegowda Airport',
+          pickupInfo: previewPickup,
+          dropInfo: previewDrop,
         }).catch(() => undefined);
       }
 
+      const op = formatComparisonSymbol(preferences.fareComparisonMethod);
       setTestOutcome({
         eligible: Boolean(res.isEligible),
         platformName,
         packageName,
         message: res.isEligible
-          ? `ELIGIBLE: ₹${fare} meets your ₹${preferences.minimumFareInr} minimum fare. Alert triggered — open ${platformName} manually to review.`
-          : `REJECTED: ₹${fare} is below your ₹${preferences.minimumFareInr} minimum fare. Logged quietly without alerting.`,
+          ? `ELIGIBLE: ₹${fare} satisfies ${op} ₹${preferences.minimumFareInr}. Alert triggered — open ${platformName} manually to review.`
+          : `REJECTED: ₹${fare} did not satisfy ${op} ₹${preferences.minimumFareInr}${
+              res.routeMatchStatus === 'mismatch' ? ' or route filter' : ''
+            }. Logged quietly without alerting.`,
       });
     } catch (err) {
       setTestOutcome({
@@ -99,7 +109,11 @@ export const RideAssistantScreen: React.FC<Props> = ({ navigation }) => {
     }
   };
 
-  const previewOk = isFareEligible(Number(testFare) || 0, preferences.minimumFareInr);
+  const previewOk = isFareEligible(
+    Number(testFare) || 0,
+    preferences.minimumFareInr,
+    preferences.fareComparisonMethod
+  );
 
   return (
     <ScreenContainer>

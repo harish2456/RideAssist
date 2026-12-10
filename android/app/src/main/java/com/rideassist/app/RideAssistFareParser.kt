@@ -15,11 +15,12 @@ enum class RouteMatchStatus(val wireValue: String) {
 }
 
 enum class ParsingStatus(val wireValue: String) {
-    PARSED_FULL("parsed_full"),
-    PARSED_FARE_ONLY("parsed_fare_only"),
-    REJECTED_NON_RIDE("rejected_non_ride"),
-    REJECTED_NO_FARE("rejected_no_fare"),
-    MALFORMED("malformed")
+    VALID_RIDE_OPPORTUNITY("valid_ride_opportunity"),
+    INCOMPLETE_NOTIFICATION("incomplete_notification"),
+    UNSUPPORTED_FORMAT("unsupported_format"),
+    PROMOTIONAL_NOTIFICATION("promotional_notification"),
+    INVALID_FARE("invalid_fare"),
+    DUPLICATE_NOTIFICATION("duplicate_notification")
 }
 
 data class RouteMatchResult(
@@ -74,6 +75,7 @@ class RapidoNotificationParser : BaseIndianRideParser("rapido", "Rapido Captain"
 class NammaYatriNotificationParser : BaseIndianRideParser("namma_yatri", "Namma Yatri Driver")
 class OlaNotificationParser : BaseIndianRideParser("ola", "Ola Driver")
 class InDriveNotificationParser : BaseIndianRideParser("indrive", "inDrive Driver")
+class PorterNotificationParser : BaseIndianRideParser("porter", "Porter Partner")
 class GenericRideNotificationParser : BaseIndianRideParser("unknown", "Ride App")
 
 object RideAssistFareParser {
@@ -123,13 +125,21 @@ object RideAssistFareParser {
 
     private val STOP_WORDS = setOf("to", "in", "at", "of", "on", "by", "the", "and", "for", "via", "from")
 
+    private val PHONE_NUMBER_STRIP_REGEX = Regex("""(?:\+91[\s-]?|0)?[6-9]\d{4}[\s-]?\d{5}\b|\b\d{10,12}\b""")
+
+    private val INVALID_FARE_HINT_REGEX = Regex(
+        """(?:\b(?:fare|total|offer|est\.?\s*fare|estimated\s*fare)\s*(?::\s*|\s+)(?:-\d+|(?:₹|rs\.?|inr)\s*(?:-\d+|0(?:\.0{1,2})?\b))|-\s*\d+(?:\.\d{1,2})?\s*(?:rupees|rs\.?|inr)\b|(?:₹|rs\.?|inr)\s*(?:-\d+|0(?:\.0{1,2})?\b))""",
+        RegexOption.IGNORE_CASE
+    )
+
     private val PACKAGE_MAP = mapOf(
         "com.ubercab.driver" to Pair("uber", "Uber Driver"),
         "com.rapido.rider" to Pair("rapido", "Rapido Captain"),
         "com.rapido.captain" to Pair("rapido", "Rapido Captain"),
         "in.juspay.nammayatripartner" to Pair("namma_yatri", "Namma Yatri Driver"),
         "com.olacabs.oladriver" to Pair("ola", "Ola Driver"),
-        "sinet.startup.indriver" to Pair("indrive", "inDrive Driver")
+        "sinet.startup.indriver" to Pair("indrive", "inDrive Driver"),
+        "com.theporter.android.driverapp" to Pair("porter", "Porter Partner")
     )
 
     private val PARSERS: Map<String, PlatformNotificationParser> = mapOf(
@@ -137,7 +147,8 @@ object RideAssistFareParser {
         "rapido" to RapidoNotificationParser(),
         "namma_yatri" to NammaYatriNotificationParser(),
         "ola" to OlaNotificationParser(),
-        "indrive" to InDriveNotificationParser()
+        "indrive" to InDriveNotificationParser(),
+        "porter" to PorterNotificationParser()
     )
 
     private val GENERIC_PARSER: PlatformNotificationParser = GenericRideNotificationParser()
@@ -152,6 +163,22 @@ object RideAssistFareParser {
         return PACKAGE_MAP[packageName.trim().lowercase(Locale.US)]
     }
 
+    /**
+     * Case-insensitive package matching that also links known package aliases (e.g. Rapido
+     * com.rapido.rider <-> com.rapido.captain) so either alias matches when Rapido is enabled.
+     */
+    fun matchesEnabledPackages(packageName: String, enabledPackages: Set<String>): Boolean {
+        val normalizedPkg = packageName.trim().lowercase(Locale.US)
+        if (normalizedPkg.isEmpty()) return false
+        if (enabledPackages.any { it.trim().equals(normalizedPkg, ignoreCase = true) }) {
+            return true
+        }
+        val targetSlug = identifyPlatform(normalizedPkg)?.first ?: return false
+        return enabledPackages.any { enabled ->
+            identifyPlatform(enabled)?.first == targetSlug
+        }
+    }
+
     fun parserForPackage(packageName: String): PlatformNotificationParser {
         val slug = identifyPlatform(packageName)?.first ?: return GENERIC_PARSER
         return PARSERS[slug] ?: GENERIC_PARSER
@@ -163,16 +190,21 @@ object RideAssistFareParser {
         else -> "≥"
     }
 
+    fun toPaise(amountInr: Double): Long = round(amountInr * 100.0).toLong()
+
     private fun parseNumber(raw: String): Double? {
         val clean = raw.replace(",", "").trim()
         val value = clean.toDoubleOrNull() ?: return null
         if (!value.isFinite() || value <= 0.0 || value > 50000.0) return null
-        return round(value * 100.0) / 100.0
+        return toPaise(value) / 100.0
     }
 
     fun extractFareInr(title: String?, body: String?): Double? {
-        val text = "${title.orEmpty()} ${body.orEmpty()}".replace(Regex("\\s+"), " ").trim()
-        if (text.isEmpty() || NON_RIDE_REGEX.containsMatchIn(text)) return null
+        val rawText = "${title.orEmpty()} ${body.orEmpty()}".replace(Regex("\\s+"), " ").trim()
+        if (rawText.isEmpty() || NON_RIDE_REGEX.containsMatchIn(rawText)) return null
+
+        // Strip Indian phone numbers so contact digits are never misparsed as INR fares
+        val text = PHONE_NUMBER_STRIP_REGEX.replace(rawText, " ").replace(Regex("\\s+"), " ").trim()
 
         val labeledWithCurrency = mutableListOf<Double>()
         val labeledBare = mutableListOf<Double>()
@@ -276,14 +308,18 @@ object RideAssistFareParser {
         return ExtractedRoute(null, null)
     }
 
+    /**
+     * Exact integer-paise monetary comparison avoiding floating-point drift across all layers.
+     */
     fun isEligible(fareInr: Double?, minimumFareInr: Int, comparisonMethod: String = "gte"): Boolean {
-        if (fareInr == null || !fareInr.isFinite() || fareInr <= 0.0 || fareInr > 50000.0 || minimumFareInr < 0) return false
-        val normalized = round(fareInr * 100.0) / 100.0
-        val threshold = minimumFareInr.toDouble()
+        if (fareInr == null || !fareInr.isFinite() || fareInr <= 0.0 || fareInr > 50000.0) return false
+        if (minimumFareInr < 1 || minimumFareInr > 50000) return false
+        val farePaise = toPaise(fareInr)
+        val minPaise = minimumFareInr.toLong() * 100L
         return when (comparisonMethod) {
-            "gt" -> normalized > threshold
-            "eq" -> abs(normalized - threshold) < 0.005
-            else -> normalized >= threshold
+            "gt" -> farePaise > minPaise
+            "eq" -> farePaise == minPaise
+            else -> farePaise >= minPaise
         }
     }
 
@@ -406,7 +442,7 @@ object RideAssistFareParser {
                 notificationTimestamp = isoTs,
                 extractionConfidence = 0.0,
                 routeMatchStatus = RouteMatchStatus.NOT_APPLICABLE,
-                parsingStatus = ParsingStatus.MALFORMED,
+                parsingStatus = ParsingStatus.UNSUPPORTED_FORMAT,
                 notificationFormatVerified = parser.notificationFormatVerified
             )
         }
@@ -423,7 +459,7 @@ object RideAssistFareParser {
                 notificationTimestamp = isoTs,
                 extractionConfidence = 0.0,
                 routeMatchStatus = RouteMatchStatus.NOT_APPLICABLE,
-                parsingStatus = ParsingStatus.REJECTED_NON_RIDE,
+                parsingStatus = ParsingStatus.PROMOTIONAL_NOTIFICATION,
                 notificationFormatVerified = parser.notificationFormatVerified
             )
         }
@@ -432,6 +468,11 @@ object RideAssistFareParser {
         val route = parser.extractRoute(title, body)
 
         if (fareInr == null) {
+            val status = if (INVALID_FARE_HINT_REGEX.containsMatchIn(rawText)) {
+                ParsingStatus.INVALID_FARE
+            } else {
+                ParsingStatus.UNSUPPORTED_FORMAT
+            }
             return ParsedRideOpportunity(
                 platformSlug = slug,
                 platformName = name,
@@ -443,7 +484,7 @@ object RideAssistFareParser {
                 notificationTimestamp = isoTs,
                 extractionConfidence = 0.0,
                 routeMatchStatus = RouteMatchStatus.NOT_APPLICABLE,
-                parsingStatus = ParsingStatus.REJECTED_NO_FARE,
+                parsingStatus = status,
                 notificationFormatVerified = parser.notificationFormatVerified
             )
         }
@@ -458,7 +499,11 @@ object RideAssistFareParser {
         )
 
         val hasFullRoute = !route.pickupLocation.isNullOrBlank() && !route.destinationLocation.isNullOrBlank()
-        val parsingStatus = if (hasFullRoute) ParsingStatus.PARSED_FULL else ParsingStatus.PARSED_FARE_ONLY
+        val parsingStatus = when {
+            routeEval.status == RouteMatchStatus.ROUTE_INFO_UNAVAILABLE -> ParsingStatus.INCOMPLETE_NOTIFICATION
+            locationFilterEnabled && !hasFullRoute && routeEval.status != RouteMatchStatus.MATCHED -> ParsingStatus.INCOMPLETE_NOTIFICATION
+            else -> ParsingStatus.VALID_RIDE_OPPORTUNITY
+        }
         val confidence = when {
             hasFullRoute -> 0.90
             !route.pickupLocation.isNullOrBlank() || !route.destinationLocation.isNullOrBlank() -> 0.75

@@ -29,6 +29,17 @@ class RideAssistNativeTests {
         assertNull(RideAssistFareParser.extractFareInr("Ola", "Fare -50"))
         assertNull(RideAssistFareParser.extractFareInr("inDrive", "-50 rupees"))
         assertNull(RideAssistFareParser.extractFareInr("Uber", "Trip completed • Payment received ₹420"))
+        assertNull(RideAssistFareParser.extractFareInr("Porter", "Call customer +91 9876543210"))
+        assertNull(RideAssistFareParser.extractFareInr("Rapido", "Customer mobile 9876543210"))
+
+        // Exact integer paise comparisons & boundary validation
+        assertEquals(30000L, RideAssistFareParser.toPaise(300.0))
+        assertEquals(29999L, RideAssistFareParser.toPaise(299.99))
+        assertFalse(RideAssistFareParser.isEligible(300.0, 0, "gte"))
+        assertFalse(RideAssistFareParser.isEligible(300.0, -100, "gte"))
+        assertFalse(RideAssistFareParser.isEligible(300.0, 50001, "gte"))
+        assertFalse(RideAssistFareParser.isEligible(0.0, 300, "gte"))
+        assertFalse(RideAssistFareParser.isEligible(-50.0, 300, "gte"))
 
         // Greater than or equal to (gte)
         assertFalse(RideAssistFareParser.isEligible(299.99, 300, "gte"))
@@ -160,9 +171,30 @@ class RideAssistNativeTests {
         assertEquals(480.0, uberFull.detectedFareInr)
         assertEquals("Bengaluru Majestic", uberFull.pickupLocation)
         assertEquals("Electronic City Phase 1", uberFull.destinationLocation)
-        assertEquals(ParsingStatus.PARSED_FULL, uberFull.parsingStatus)
+        assertEquals(ParsingStatus.VALID_RIDE_OPPORTUNITY, uberFull.parsingStatus)
         assertEquals(RouteMatchStatus.MATCHED, uberFull.routeMatchStatus)
         assertFalse(uberFull.notificationFormatVerified)
+
+        // Synthetic Porter Partner notification + alias matching
+        val porterFull = RideAssistFareParser.parseNotification(
+            packageName = "com.theporter.android.driverapp",
+            title = "Porter Partner • Est. fare ₹650",
+            body = "Pickup: Peenya Industrial Area • Drop: Whitefield",
+            timestampMs = tsMs,
+            locationFilterEnabled = true,
+            fromLocation = "Peenya",
+            toLocation = "Whitefield"
+        )
+        assertEquals("porter", porterFull.platformSlug)
+        assertEquals(650.0, porterFull.detectedFareInr)
+        assertEquals(ParsingStatus.VALID_RIDE_OPPORTUNITY, porterFull.parsingStatus)
+        assertEquals(RouteMatchStatus.MATCHED, porterFull.routeMatchStatus)
+        assertFalse(porterFull.notificationFormatVerified)
+
+        // Rapido alias pairing & case-insensitive matching
+        assertTrue(RideAssistFareParser.matchesEnabledPackages("com.rapido.captain", setOf("com.rapido.rider")))
+        assertTrue(RideAssistFareParser.matchesEnabledPackages("SINET.STARTUP.INDRIVER", setOf("sinet.startup.inDriver")))
+        assertTrue(RideAssistFareParser.matchesEnabledPackages("com.theporter.android.driverapp", setOf("com.theporter.android.driverapp")))
 
         val rapidoReversed = RideAssistFareParser.parseNotification(
             packageName = "com.rapido.rider",
@@ -177,14 +209,56 @@ class RideAssistNativeTests {
         assertEquals(360.0, rapidoReversed.detectedFareInr)
         assertEquals(RouteMatchStatus.MISMATCH, rapidoReversed.routeMatchStatus)
 
+        // Incomplete notification (location filter ON, route unavailable)
+        val incomplete = RideAssistFareParser.parseNotification(
+            packageName = "com.ubercab.driver",
+            title = "Uber Driver",
+            body = "New trip request • ₹420",
+            timestampMs = tsMs,
+            locationFilterEnabled = true,
+            fromLocation = "Bengaluru Majestic",
+            toLocation = "Electronic City"
+        )
+        assertEquals(ParsingStatus.INCOMPLETE_NOTIFICATION, incomplete.parsingStatus)
+        assertEquals(RouteMatchStatus.ROUTE_INFO_UNAVAILABLE, incomplete.routeMatchStatus)
+
+        // Invalid negative/zero fare vs unsupported non-fare text
+        val invalidFare = RideAssistFareParser.parseNotification(
+            packageName = "com.olacabs.oladriver",
+            title = "Ola Driver",
+            body = "Fare -50",
+            timestampMs = tsMs
+        )
+        assertEquals(ParsingStatus.INVALID_FARE, invalidFare.parsingStatus)
+        assertNull(invalidFare.detectedFareInr)
+
+        val unsupported = RideAssistFareParser.parseNotification(
+            packageName = "com.ubercab.driver",
+            title = "Uber Driver",
+            body = "App updated successfully",
+            timestampMs = tsMs
+        )
+        assertEquals(ParsingStatus.UNSUPPORTED_FORMAT, unsupported.parsingStatus)
+        assertNull(unsupported.detectedFareInr)
+
         val promo = RideAssistFareParser.parseNotification(
             packageName = "com.ubercab.driver",
             title = "Uber Driver",
             body = "Festive offer 50% off • Complete 5 trips for ₹500 bonus",
             timestampMs = tsMs
         )
-        assertEquals(ParsingStatus.REJECTED_NON_RIDE, promo.parsingStatus)
+        assertEquals(ParsingStatus.PROMOTIONAL_NOTIFICATION, promo.parsingStatus)
         assertNull(promo.detectedFareInr)
+
+        // Authorized partner dispatch boundary strictly prohibits unauthorized auto-acceptance
+        for (slug in listOf("uber", "rapido", "ola", "namma_yatri", "indrive", "porter")) {
+            val adapter = AuthorizedPlatformBoundary.adapterFor(slug)
+            assertFalse(adapter.supportsAuthorizedAcceptance)
+            val res = adapter.requestAuthorizedAcceptance("offer-123")
+            assertFalse(res.accepted)
+            assertFalse(res.authorized)
+            assertEquals("AUTHORIZED_PARTNER_INTEGRATION_UNAVAILABLE", res.code)
+        }
     }
 
     @Test

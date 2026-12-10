@@ -6,6 +6,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.content.res.Configuration
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.Typeface
@@ -69,6 +70,18 @@ class RideAssistForegroundService : Service() {
             instance.handler.post {
                 if (isRunning && activeInstance === instance) {
                     instance.applyIncomingAlert(platformName, packageName, fareInr, pickupInfo, dropInfo)
+                }
+            }
+            return true
+        }
+
+        fun refreshRunningOverlay(): Boolean {
+            val instance = activeInstance ?: return false
+            if (!isRunning) return false
+            instance.handler.post {
+                if (isRunning && activeInstance === instance) {
+                    instance.updateUiState()
+                    instance.updateForegroundNotification()
                 }
             }
             return true
@@ -342,6 +355,15 @@ class RideAssistForegroundService : Service() {
             WindowManager.LayoutParams.TYPE_PHONE
         }
 
+        val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
+        val defaultX = dp(12)
+        val defaultY = dp(180)
+        val restoredX = RideAssistConfigStore.getOverlayPositionX(this, defaultX)
+            .coerceIn(dp(8), (screenW - dp(120)).coerceAtLeast(dp(8)))
+        val restoredY = RideAssistConfigStore.getOverlayPositionY(this, defaultY)
+            .coerceIn(dp(36), (screenH - dp(140)).coerceAtLeast(dp(36)))
+
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -350,8 +372,8 @@ class RideAssistForegroundService : Service() {
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(12)
-            y = dp(180)
+            x = restoredX
+            y = restoredY
         }
         layoutParams = params
 
@@ -457,8 +479,17 @@ class RideAssistForegroundService : Service() {
                         } else {
                             (screenW - viewW - marginX).coerceAtLeast(marginX)
                         }
+                        RideAssistConfigStore.saveOverlayPosition(this@RideAssistForegroundService, targetX, lp.y)
                         animateHorizontalSnap(lp.x, targetX)
+                    } else {
+                        RideAssistConfigStore.saveOverlayPosition(this@RideAssistForegroundService, lp.x, lp.y)
                     }
+                    true
+                }
+                MotionEvent.ACTION_CANCEL -> {
+                    dragging = false
+                    clampWindowInsideScreen()
+                    RideAssistConfigStore.saveOverlayPosition(this@RideAssistForegroundService, lp.x, lp.y)
                     true
                 }
                 else -> false
@@ -658,6 +689,9 @@ class RideAssistForegroundService : Service() {
                 return@makeActionButton
             }
             RideAssistConfigStore.setAssistantActive(this@RideAssistForegroundService, next)
+            if (!next) {
+                RideNotificationListenerService.cancelAllPendingAlerts()
+            }
             try {
                 val map = Arguments.createMap().apply {
                     putBoolean("active", next)
@@ -776,15 +810,28 @@ class RideAssistForegroundService : Service() {
         }
     }
 
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        clampWindowInsideScreen()
+    }
+
     private fun clampWindowInsideScreen() {
         val lp = layoutParams ?: return
         val screenW = resources.displayMetrics.widthPixels
+        val screenH = resources.displayMetrics.heightPixels
         val marginX = dp(10)
+        val minY = dp(36)
         if (panelExpanded) {
             val panelW = dp(286).coerceAtMost(screenW - dp(24))
+            val estimatedPanelH = dp(340)
             lp.x = lp.x.coerceIn(marginX, (screenW - panelW - marginX).coerceAtLeast(marginX))
-            safeUpdateLayout(lp)
+            lp.y = lp.y.coerceIn(minY, (screenH - estimatedPanelH - dp(24)).coerceAtLeast(minY))
+        } else {
+            val pillW = bubbleContainer?.width?.takeIf { it > 0 } ?: dp(120)
+            lp.x = lp.x.coerceIn(marginX, (screenW - pillW - marginX).coerceAtLeast(marginX))
+            lp.y = lp.y.coerceIn(minY, (screenH - dp(120)).coerceAtLeast(minY))
         }
+        safeUpdateLayout(lp)
     }
 
     private fun safeUpdateLayout(lp: WindowManager.LayoutParams) {
