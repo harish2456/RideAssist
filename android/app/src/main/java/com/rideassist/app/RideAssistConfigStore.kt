@@ -106,6 +106,13 @@ object RideAssistConfigStore {
             .apply()
     }
 
+    fun setMinimumFare(context: Context, minimumFareInr: Int) {
+        prefs(context).edit()
+            .putInt(KEY_MIN_FARE, minimumFareInr.coerceIn(1, 50000))
+            .putBoolean(KEY_FILTER_CONFIGURED, true)
+            .apply()
+    }
+
     fun setAssistantActive(context: Context, active: Boolean) {
         prefs(context).edit().putBoolean(KEY_ASSISTANT_ACTIVE, active).apply()
     }

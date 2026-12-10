@@ -26,8 +26,8 @@ android {
         applicationId "com.rideassist.app"
         minSdkVersion rootProject.ext.minSdkVersion
         targetSdkVersion rootProject.ext.targetSdkVersion
-        versionCode 2
-        versionName "1.1.0"
+        versionCode 3
+        versionName "1.2.0"
         buildConfigField "String", "API_BASE_URL", "\"https://api.rideassist.in/api/v1\""
         buildConfigField "String", "APP_ENV", "\"production\""
     }

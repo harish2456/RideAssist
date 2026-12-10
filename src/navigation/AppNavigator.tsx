@@ -46,6 +46,8 @@ export const AppNavigator: React.FC = () => {
   const ingestRideNotification = useAppStore((s) => s.ingestRideNotification);
   const setLatestOpportunity = useAppStore((s) => s.setLatestOpportunity);
   const toggleAssistant = useAppStore((s) => s.toggleAssistant);
+  const syncOverlayStateFromNative = useAppStore((s) => s.syncOverlayStateFromNative);
+  const updateMinimumFare = useAppStore((s) => s.updateMinimumFare);
 
   useEffect(() => {
     void bootstrap();
@@ -77,12 +79,31 @@ export const AppNavigator: React.FC = () => {
       void toggleAssistant(active).catch(() => undefined);
     });
 
+    const unsubOverlayState = RideAssistNative.subscribeToOverlayStateChanged(({ running, active }) => {
+      syncOverlayStateFromNative(running, active);
+    });
+
+    const unsubFare = RideAssistNative.subscribeToFareUpdated(({ minimumFareInr }) => {
+      if (Number.isFinite(minimumFareInr) && minimumFareInr >= 1) {
+        void updateMinimumFare(minimumFareInr).catch(() => undefined);
+      }
+    });
+
     return () => {
       appStateSub.remove();
       unsubNotif();
       unsubToggle();
+      unsubOverlayState();
+      unsubFare();
     };
-  }, [ingestRideNotification, refreshPermissions, setLatestOpportunity, toggleAssistant]);
+  }, [
+    ingestRideNotification,
+    refreshPermissions,
+    setLatestOpportunity,
+    syncOverlayStateFromNative,
+    toggleAssistant,
+    updateMinimumFare,
+  ]);
 
   const navTheme = isDark
     ? {

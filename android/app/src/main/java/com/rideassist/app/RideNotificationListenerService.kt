@@ -123,6 +123,7 @@ class RideNotificationListenerService : NotificationListenerService() {
                         putExtra("platformName", platformName)
                         putExtra("packageName", pkg)
                         putExtra("fareInr", fareInr)
+                        putExtra("pickupInfo", text?.take(120))
                     }
                     startService(updateIntent)
                 }

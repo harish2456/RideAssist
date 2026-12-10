@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { StyleSheet, Switch, Text, View } from 'react-native';
 import { NativeStackScreenProps } from '@react-navigation/native-stack';
 import { RootStackParamList } from '../../navigation/types';
@@ -28,7 +28,29 @@ export const FloatingAssistantScreen: React.FC<Props> = ({ navigation }) => {
   const toggleFloatingOverlay = useAppStore((s) => s.toggleFloatingOverlay);
 
   const [busy, setBusy] = useState(false);
+  const [previewSent, setPreviewSent] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    void refreshPermissions();
+  }, [refreshPermissions]);
+
+  const isOverlayRunning = Boolean(
+    androidPermissions.floatingServiceRunning || preferences.floatingOverlayEnabled
+  );
+
+  const handleTestFloatingAlert = async () => {
+    setError(null);
+    const sampleFare = Math.max(preferences.minimumFareInr + 50, 350);
+    await RideAssistNative.triggerLocalAlertPreview({
+      platformName: 'Uber Driver',
+      packageName: 'com.ubercab.driver',
+      fareInr: sampleFare,
+      pickupInfo: preferences.fromLocation?.trim() || 'Bengaluru Majestic',
+      dropInfo: preferences.toLocation?.trim() || 'Electronic City',
+    });
+    setPreviewSent(true);
+  };
 
   const handleToggle = async (next: boolean) => {
     setBusy(true);
@@ -101,14 +123,14 @@ export const FloatingAssistantScreen: React.FC<Props> = ({ navigation }) => {
         <View style={[styles.dividerRow, { borderTopColor: palette.divider }]}>
           <View style={{ flex: 1 }}>
             <Text style={[typography.h3, { color: palette.textPrimary }]}>
-              Step 2: Floating Assistant Service
+              Step 2: Floating Window Service
             </Text>
             <Text style={[typography.caption, { color: palette.textSecondary, marginTop: 2 }]}>
-              Displays persistent foreground notification while active
+              Shows draggable edge-snapping bubble & expandable panel over every app
             </Text>
           </View>
           <Switch
-            value={preferences.floatingOverlayEnabled || androidPermissions.floatingServiceRunning}
+            value={isOverlayRunning}
             onValueChange={handleToggle}
             disabled={busy}
             trackColor={{ false: palette.border, true: palette.accentGreen }}
@@ -116,8 +138,31 @@ export const FloatingAssistantScreen: React.FC<Props> = ({ navigation }) => {
           />
         </View>
 
+        {isOverlayRunning ? (
+          <PrimaryButton
+            label="Test Floating Window Alert Preview"
+            variant="success"
+            icon="bell"
+            onPress={() => void handleTestFloatingAlert()}
+          />
+        ) : null}
+
+        {previewSent ? (
+          <InfoBanner
+            title="Preview Sent to Floating Window"
+            description="Check the expanded floating window card on screen to test quick -₹50/+₹50 fare controls, dragging, and Open Ride App."
+            tone="success"
+          />
+        ) : null}
+
         {error ? <Text style={[typography.caption, { color: palette.danger }]}>{error}</Text> : null}
       </Card>
+
+      <InfoBanner
+        title="Xiaomi / POCO HyperOS Tip"
+        description="On POCO/Xiaomi devices, also enable 'Display pop-up windows while running in the background' under Settings → Apps → RideAssist → Other permissions so the floating window stays visible over Uber, Rapido & Namma Yatri."
+        tone="warning"
+      />
 
       <Card style={{ gap: spacing.md }}>
         <Text style={[typography.h3, { color: palette.textPrimary }]}>Overlay Capabilities</Text>

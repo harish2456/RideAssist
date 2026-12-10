@@ -390,11 +390,22 @@ class RideAssistModule(private val reactContext: ReactApplicationContext) :
     fun triggerLocalAlertPreview(payload: ReadableMap, promise: Promise) {
         val platformName = payload.getString("platformName") ?: "Uber Driver"
         val packageName = payload.getString("packageName") ?: "com.ubercab.driver"
-        val fareInr = if (payload.hasKey("fareInr")) payload.getDouble("fareInr") else 300.0
+        val fareInr = if (payload.hasKey("fareInr")) payload.getDouble("fareInr") else 350.0
         val pickup = payload.getString("pickupInfo")
         val drop = payload.getString("dropInfo")
 
         RideAssistAlertNotifier.postEligibleRideAlert(reactContext, platformName, packageName, fareInr, pickup, drop)
+        if (RideAssistForegroundService.isRunning) {
+            val intent = Intent(reactContext, RideAssistForegroundService::class.java).apply {
+                action = RideAssistForegroundService.ACTION_UPDATE_ALERT
+                putExtra("platformName", platformName)
+                putExtra("packageName", packageName)
+                putExtra("fareInr", fareInr)
+                putExtra("pickupInfo", pickup)
+                putExtra("dropInfo", drop)
+            }
+            reactContext.startService(intent)
+        }
         promise.resolve(true)
     }
 

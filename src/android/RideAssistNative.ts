@@ -259,4 +259,18 @@ export const RideAssistNative = {
     const sub = emitter.addListener('RideAssistOverlayToggled', cb);
     return () => sub.remove();
   },
+
+  subscribeToOverlayStateChanged(
+    cb: (payload: { running: boolean; active?: boolean }) => void
+  ): () => void {
+    if (!emitter) return () => undefined;
+    const sub = emitter.addListener('RideAssistOverlayStateChanged', cb);
+    return () => sub.remove();
+  },
+
+  subscribeToFareUpdated(cb: (payload: { minimumFareInr: number }) => void): () => void {
+    if (!emitter) return () => undefined;
+    const sub = emitter.addListener('RideAssistFareUpdated', cb);
+    return () => sub.remove();
+  },
 };

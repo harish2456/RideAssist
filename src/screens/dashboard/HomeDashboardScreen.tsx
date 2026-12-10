@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { RefreshControl, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { RefreshControl, ScrollView, StyleSheet, Switch, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { useNavigation } from '@react-navigation/native';
 import { NativeStackNavigationProp } from '@react-navigation/native-stack';
@@ -40,16 +40,41 @@ export const HomeDashboardScreen: React.FC = () => {
   const loadingData = useAppStore((s) => s.loadingData);
   const dataError = useAppStore((s) => s.dataError);
   const refreshAll = useAppStore((s) => s.refreshAll);
+  const refreshPermissions = useAppStore((s) => s.refreshPermissions);
   const toggleAssistant = useAppStore((s) => s.toggleAssistant);
+  const toggleFloatingOverlay = useAppStore((s) => s.toggleFloatingOverlay);
 
   const liveSeconds = useCountdown(subscription?.remainingSeconds ?? 0);
   const [stopping, setStopping] = useState(false);
+  const [floatingBusy, setFloatingBusy] = useState(false);
   const [statusError, setStatusError] = useState<string | null>(null);
+  const [floatingError, setFloatingError] = useState<string | null>(null);
 
   // Reflect actual Android native service state when running on Android hardware/emulator
   const isAssistantActive = RideAssistNative.isAvailable()
     ? Boolean(androidPermissions.assistantServiceActive)
     : preferences.assistantActive;
+  const isFloatingRunning = Boolean(
+    androidPermissions.floatingServiceRunning || preferences.floatingOverlayEnabled
+  );
+
+  const handleFloatingToggle = async (next: boolean) => {
+    setFloatingError(null);
+    if (next && RideAssistNative.isAvailable() && !androidPermissions.overlayPermissionGranted) {
+      await RideAssistNative.requestOverlayPermission();
+      await refreshPermissions();
+      return;
+    }
+    setFloatingBusy(true);
+    const res = await toggleFloatingOverlay(next);
+    setFloatingBusy(false);
+    if (!res.ok) {
+      setFloatingError(res.error ?? 'Could not update the floating window.');
+      if (res.code === 'SUBSCRIPTION_REQUIRED') {
+        navigation.navigate('SubscriptionPlans');
+      }
+    }
+  };
 
   const enabledPlatformsCount = platforms.filter((p) => p.isEnabled).length;
   const opSymbol = formatComparisonSymbol(preferences.fareComparisonMethod);
@@ -172,7 +197,11 @@ export const HomeDashboardScreen: React.FC = () => {
           ) : null}
 
           <View style={[styles.nativeStrip, { borderTopColor: palette.divider }]}>
-            <View style={styles.nativePill}>
+            <TouchableOpacity
+              onPress={() => void RideAssistNative.openNotificationListenerSettings()}
+              style={styles.nativePill}
+              accessibilityLabel="Open Notification Access Settings"
+            >
               <View
                 style={[
                   styles.dot,
@@ -184,25 +213,104 @@ export const HomeDashboardScreen: React.FC = () => {
                 ]}
               />
               <Text style={[typography.micro, { color: palette.textSecondary }]}>
-                Notif Access: {androidPermissions.notificationListenerGranted ? 'Granted' : 'Needed'}
+                Notif Access: {androidPermissions.notificationListenerGranted ? 'Granted' : 'Tap to Grant'}
               </Text>
-            </View>
+            </TouchableOpacity>
 
-            <View style={styles.nativePill}>
+            <TouchableOpacity
+              onPress={() => navigation.navigate('FloatingAssistant')}
+              style={styles.nativePill}
+              accessibilityLabel="Open Floating Window Controls"
+            >
               <View
                 style={[
                   styles.dot,
                   {
-                    backgroundColor: androidPermissions.floatingServiceRunning
+                    backgroundColor: isFloatingRunning
                       ? palette.accentGreen
                       : palette.textMuted,
                   },
                 ]}
               />
               <Text style={[typography.micro, { color: palette.textSecondary }]}>
-                Floating Overlay: {androidPermissions.floatingServiceRunning ? 'Visible' : 'Off'}
+                Floating Window: {isFloatingRunning ? 'Visible' : 'Off'}
               </Text>
+            </TouchableOpacity>
+          </View>
+        </Card>
+
+        {/* 3B. Dedicated Floating Window Control Card */}
+        <Card style={{ gap: spacing.sm }}>
+          <View style={styles.rowBetween}>
+            <View style={styles.cardTitleRow}>
+              <View
+                style={[
+                  styles.iconBadge,
+                  {
+                    backgroundColor: isFloatingRunning
+                      ? 'rgba(16, 185, 129, 0.16)'
+                      : palette.primaryLight,
+                  },
+                ]}
+              >
+                <AppIcon
+                  name="smartphone"
+                  size={18}
+                  color={isFloatingRunning ? palette.accentGreen : palette.primary}
+                />
+              </View>
+              <View style={{ flex: 1 }}>
+                <Text style={[typography.h3, { color: palette.textPrimary }]}>Floating Window</Text>
+                <Text style={[typography.micro, { color: palette.textMuted }]}>
+                  {isFloatingRunning
+                    ? 'Draggable bubble visible over Uber, Rapido & Namma Yatri'
+                    : androidPermissions.overlayPermissionGranted
+                      ? 'Turn ON to float fare & ride alerts over other apps'
+                      : 'Requires Android "Display over other apps" permission'}
+                </Text>
+              </View>
             </View>
+            <Switch
+              value={isFloatingRunning}
+              onValueChange={(val) => void handleFloatingToggle(val)}
+              disabled={floatingBusy}
+              trackColor={{ false: palette.border, true: palette.accentGreen }}
+              thumbColor="#FFFFFF"
+              accessibilityLabel="Toggle Floating Window"
+            />
+          </View>
+
+          {floatingError ? (
+            <Text style={[typography.caption, { color: palette.danger }]}>{floatingError}</Text>
+          ) : null}
+
+          <View style={styles.floatingBtnRow}>
+            {RideAssistNative.isAvailable() && !androidPermissions.overlayPermissionGranted ? (
+              <PrimaryButton
+                label="Grant Overlay Permission"
+                icon="smartphone"
+                onPress={async () => {
+                  await RideAssistNative.requestOverlayPermission();
+                  await refreshPermissions();
+                }}
+                style={{ flex: 1, paddingVertical: 10 }}
+              />
+            ) : (
+              <PrimaryButton
+                label={isFloatingRunning ? 'Hide Floating Window' : 'Show Floating Window'}
+                variant={isFloatingRunning ? 'outline' : 'success'}
+                icon="smartphone"
+                loading={floatingBusy}
+                onPress={() => void handleFloatingToggle(!isFloatingRunning)}
+                style={{ flex: 1, paddingVertical: 10 }}
+              />
+            )}
+            <TouchableOpacity
+              onPress={() => navigation.navigate('FloatingAssistant')}
+              style={[styles.editChip, { borderColor: palette.border, paddingVertical: 10 }]}
+            >
+              <Text style={[typography.micro, { color: palette.primary }]}>Controls</Text>
+            </TouchableOpacity>
           </View>
         </Card>
 
@@ -433,6 +541,7 @@ const styles = StyleSheet.create({
     gap: spacing.sm,
   },
   nativePill: { flexDirection: 'row', alignItems: 'center', gap: 6 },
+  floatingBtnRow: { flexDirection: 'row', alignItems: 'center', gap: spacing.sm },
   dot: { width: 8, height: 8, borderRadius: 4 },
   metricsRow: { flexDirection: 'row', gap: spacing.sm },
   metricBox: { flex: 1, borderRadius: radius.md, padding: spacing.md },

@@ -1,5 +1,6 @@
 package com.rideassist.app
 
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.PendingIntent
 import android.app.Service
@@ -7,18 +8,20 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Color
 import android.graphics.PixelFormat
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
+import android.util.Log
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
-import android.widget.Button
+import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 import androidx.core.app.NotificationCompat
@@ -26,14 +29,19 @@ import com.facebook.react.bridge.Arguments
 import kotlin.math.abs
 
 /**
- * Compliant Android Foreground Service displaying a draggable floating assistant bubble
- * and expandable compact panel when SYSTEM_ALERT_WINDOW permission and entitlement are valid.
+ * Compliant Android Foreground Service displaying a draggable, edge-snapping floating window
+ * bubble and expandable compact companion panel over other apps when SYSTEM_ALERT_WINDOW
+ * permission and entitlement are valid.
+ *
+ * Strictly companion-only: never uses Accessibility Services or simulated taps.
  */
 class RideAssistForegroundService : Service() {
     companion object {
+        private const val TAG = "RideAssistOverlay"
         const val ACTION_START = "com.rideassist.app.ACTION_START_OVERLAY"
         const val ACTION_REFRESH = "com.rideassist.app.ACTION_REFRESH_OVERLAY"
         const val ACTION_UPDATE_ALERT = "com.rideassist.app.ACTION_UPDATE_ALERT"
+        const val ACTION_EXPAND = "com.rideassist.app.ACTION_EXPAND_OVERLAY"
         const val ACTION_STOP = "com.rideassist.app.ACTION_STOP_OVERLAY"
         private const val FOREGROUND_NOTIFICATION_ID = 4101
         private const val WATCHDOG_INTERVAL_MS = 30_000L
@@ -45,18 +53,27 @@ class RideAssistForegroundService : Service() {
 
     private var windowManager: WindowManager? = null
     private var rootContainer: LinearLayout? = null
-    private var bubbleView: TextView? = null
+    private var bubbleContainer: LinearLayout? = null
+    private var bubbleDot: View? = null
+    private var bubbleLabel: TextView? = null
     private var panelView: LinearLayout? = null
-    private var statusText: TextView? = null
-    private var minFareText: TextView? = null
-    private var alertText: TextView? = null
-    private var toggleBtn: Button? = null
-    private var openAppBtn: Button? = null
+    private var statusBadge: TextView? = null
+    private var fareRuleText: TextView? = null
+    private var routeText: TextView? = null
+    private var alertCard: LinearLayout? = null
+    private var alertTitleText: TextView? = null
+    private var alertSubText: TextView? = null
+    private var toggleBtn: TextView? = null
+    private var openRideAppBtn: TextView? = null
     private var layoutParams: WindowManager.LayoutParams? = null
+    private var edgeSnapAnimator: ValueAnimator? = null
 
     private var lastAlertPackage: String? = null
-    private var lastAlertSummary: String = "No eligible ride alerts yet"
-    private var panelExpanded = false
+    private var lastAlertPlatform: String? = null
+    private var lastAlertHeadline: String = "Listening for eligible ride alerts"
+    private var lastAlertDetails: String = "You confirm & accept rides manually in each ride app."
+    private var hasActiveAlert: Boolean = false
+    private var panelExpanded: Boolean = false
 
     private val handler = Handler(Looper.getMainLooper())
     private val expiryWatchdog = object : Runnable {
@@ -78,39 +95,79 @@ class RideAssistForegroundService : Service() {
         val action = intent?.action
 
         if (action == ACTION_STOP) {
+            RideAssistConfigStore.setFloatingEnabled(this, false)
             stopSelf()
             return START_NOT_STICKY
         }
 
         // Verify overlay permission & valid entitlement before staying alive
         if (!Settings.canDrawOverlays(this) || !RideAssistConfigStore.hasValidEntitlement(this)) {
+            Log.w(TAG, "Cannot start floating window: overlayPermission=${Settings.canDrawOverlays(this)}, entitlement=${RideAssistConfigStore.hasValidEntitlement(this)}")
+            RideAssistConfigStore.setFloatingEnabled(this, false)
+            emitOverlayState(false)
             stopSelf()
             return START_NOT_STICKY
         }
 
         startForegroundSafely()
         isRunning = true
+        RideAssistConfigStore.setFloatingEnabled(this, true)
 
         if (rootContainer == null) {
-            attachOverlayViews()
+            val attached = attachOverlayViews()
+            if (!attached) {
+                isRunning = false
+                RideAssistConfigStore.setFloatingEnabled(this, false)
+                emitOverlayState(false)
+                stopSelf()
+                return START_NOT_STICKY
+            }
             handler.removeCallbacks(expiryWatchdog)
             handler.postDelayed(expiryWatchdog, WATCHDOG_INTERVAL_MS)
         }
 
-        if (action == ACTION_UPDATE_ALERT) {
-            val platformName = intent.getStringExtra("platformName") ?: "Ride App"
-            val pkg = intent.getStringExtra("packageName")
-            val fare = intent.getDoubleExtra("fareInr", 0.0)
-            lastAlertPackage = pkg
-            lastAlertSummary = "Eligible: ₹${Math.round(fare)} on $platformName"
-            panelExpanded = true
+        when (action) {
+            ACTION_UPDATE_ALERT -> {
+                val platformName = intent.getStringExtra("platformName") ?: "Ride App"
+                val pkg = intent.getStringExtra("packageName")
+                val fare = intent.getDoubleExtra("fareInr", 0.0)
+                val pickup = intent.getStringExtra("pickupInfo")
+                val drop = intent.getStringExtra("dropInfo")
+                lastAlertPackage = pkg
+                lastAlertPlatform = platformName
+                lastAlertHeadline = "Eligible: ₹${Math.round(fare)} • $platformName"
+                lastAlertDetails = when {
+                    !pickup.isNullOrBlank() && !drop.isNullOrBlank() -> "$pickup → $drop"
+                    !pickup.isNullOrBlank() -> pickup
+                    else -> "Tap 'Open Ride App' to review and accept manually."
+                }
+                hasActiveAlert = true
+                panelExpanded = true
+            }
+            ACTION_EXPAND -> {
+                panelExpanded = true
+            }
         }
 
         updateUiState()
+        updateForegroundNotification()
+        emitOverlayState(true)
         return START_NOT_STICKY
     }
 
-    private fun startForegroundSafely() {
+    private fun emitOverlayState(running: Boolean) {
+        try {
+            val map = Arguments.createMap().apply {
+                putBoolean("running", running)
+                putBoolean("active", RideAssistConfigStore.isAssistantActive(this@RideAssistForegroundService))
+            }
+            RideAssistEventBus.emit("RideAssistOverlayStateChanged", map)
+        } catch (_: Exception) {
+            // React context may not be attached in headless background
+        }
+    }
+
+    private fun buildForegroundNotification(): Notification {
         RideAssistAlertNotifier.ensureChannels(this)
         val openIntent = Intent(this, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
@@ -122,18 +179,36 @@ class RideAssistForegroundService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
+        val stopIntent = Intent(this, RideAssistForegroundService::class.java).apply {
+            action = ACTION_STOP
+        }
+        val stopPi = PendingIntent.getService(
+            this,
+            1,
+            stopIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
         val minFare = RideAssistConfigStore.getMinimumFare(this)
         val op = RideAssistFareParser.comparisonSymbol(RideAssistConfigStore.getComparisonMethod(this))
         val delaySec = RideAssistConfigStore.getNotificationDelaySeconds(this)
         val active = RideAssistConfigStore.isAssistantActive(this)
-        val notification: Notification = NotificationCompat.Builder(this, RideAssistAlertNotifier.CHANNEL_FOREGROUND)
+
+        return NotificationCompat.Builder(this, RideAssistAlertNotifier.CHANNEL_FOREGROUND)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(if (active) "RideAssist Active • $op ₹$minFare (${delaySec}s)" else "RideAssist Overlay Ready")
-            .setContentText("Tap to open RideAssist companion dashboard.")
+            .setContentTitle(
+                if (active) "RideAssist Floating Window • $op ₹$minFare (${delaySec}s)"
+                else "RideAssist Floating Window Ready"
+            )
+            .setContentText("Tap to open RideAssist dashboard or hide the floating window.")
             .setOngoing(true)
             .setContentIntent(pi)
+            .addAction(0, "Hide Floating Window", stopPi)
             .build()
+    }
 
+    private fun startForegroundSafely() {
+        val notification = buildForegroundNotification()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
             startForeground(
                 FOREGROUND_NOTIFICATION_ID,
@@ -145,7 +220,48 @@ class RideAssistForegroundService : Service() {
         }
     }
 
-    private fun attachOverlayViews() {
+    private fun updateForegroundNotification() {
+        if (!RideAssistAlertNotifier.canPostNotifications(this)) return
+        try {
+            val nm = getSystemService(NOTIFICATION_SERVICE) as android.app.NotificationManager
+            nm.notify(FOREGROUND_NOTIFICATION_ID, buildForegroundNotification())
+        } catch (_: Exception) {
+            // Non-fatal
+        }
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun makePillDrawable(fillHex: String, strokeHex: String? = null, radiusDp: Int = 24): GradientDrawable {
+        return GradientDrawable().apply {
+            cornerRadius = dp(radiusDp).toFloat()
+            setColor(Color.parseColor(fillHex))
+            if (strokeHex != null) {
+                setStroke(dp(1), Color.parseColor(strokeHex))
+            }
+        }
+    }
+
+    private fun makeActionButton(
+        label: String,
+        bgHex: String,
+        textHex: String = "#FFFFFF",
+        strokeHex: String? = null,
+        onClick: () -> Unit
+    ): TextView {
+        return TextView(this).apply {
+            text = label
+            setTextColor(Color.parseColor(textHex))
+            textSize = 12.5f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(12), dp(9), dp(12), dp(9))
+            background = makePillDrawable(bgHex, strokeHex, 10)
+            setOnClickListener { onClick() }
+        }
+    }
+
+    private fun attachOverlayViews(): Boolean {
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
         val overlayType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -158,36 +274,67 @@ class RideAssistForegroundService : Service() {
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
             overlayType,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS,
             PixelFormat.TRANSLUCENT
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = 24
-            y = 240
+            x = dp(12)
+            y = dp(180)
         }
         layoutParams = params
-
-        val density = resources.displayMetrics.density
-        val dp = { v: Int -> (v * density).toInt() }
 
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
         }
 
-        // Draggable Floating Pill Button
-        val bubble = TextView(this).apply {
-            text = "RA"
-            setTextColor(Color.WHITE)
-            textSize = 14f
-            gravity = Gravity.CENTER
-            setPadding(dp(16), dp(12), dp(16), dp(12))
+        // 1. Draggable Floating Pill (always visible, snaps to nearest screen edge)
+        val bubble = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(12), dp(9), dp(14), dp(9))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(28).toFloat()
+                setColor(Color.parseColor("#0B1A33"))
+                setStroke(dp(2), Color.parseColor("#10B981"))
+            }
+            elevation = dp(8).toFloat()
+        }
+
+        val dot = View(this).apply {
+            layoutParams = LinearLayout.LayoutParams(dp(10), dp(10)).apply {
+                marginEnd = dp(8)
+            }
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
                 setColor(Color.parseColor("#10B981"))
-                setStroke(dp(2), Color.WHITE)
             }
-            elevation = dp(6).toFloat()
         }
+
+        val badgeTv = TextView(this).apply {
+            text = "RA"
+            setTextColor(Color.WHITE)
+            textSize = 12f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(6), dp(2), dp(6), dp(2))
+            background = makePillDrawable("#2563EB", null, 6)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(7)
+            }
+        }
+
+        val labelTv = TextView(this).apply {
+            text = "≥₹300"
+            setTextColor(Color.WHITE)
+            textSize = 13.5f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+
+        bubble.addView(dot)
+        bubble.addView(badgeTv)
+        bubble.addView(labelTv)
 
         val touchSlop = ViewConfiguration.get(this).scaledTouchSlop
         var startX = 0
@@ -200,8 +347,12 @@ class RideAssistForegroundService : Service() {
             val lp = layoutParams ?: return@setOnTouchListener false
             val screenW = resources.displayMetrics.widthPixels
             val screenH = resources.displayMetrics.heightPixels
+            val marginX = dp(10)
+            val minY = dp(36)
+            val maxY = (screenH - dp(120)).coerceAtLeast(minY)
             when (event.action) {
                 MotionEvent.ACTION_DOWN -> {
+                    edgeSnapAnimator?.cancel()
                     startX = lp.x
                     startY = lp.y
                     touchStartX = event.rawX
@@ -215,15 +366,26 @@ class RideAssistForegroundService : Service() {
                     if (abs(dx) > touchSlop || abs(dy) > touchSlop) {
                         dragging = true
                     }
-                    lp.x = (startX + dx).coerceIn(0, (screenW - dp(60)).coerceAtLeast(0))
-                    lp.y = (startY + dy).coerceIn(0, (screenH - dp(120)).coerceAtLeast(0))
-                    windowManager?.updateViewLayout(rootContainer, lp)
+                    val viewW = rootContainer?.width?.takeIf { it > 0 } ?: dp(120)
+                    lp.x = (startX + dx).coerceIn(0, (screenW - viewW).coerceAtLeast(0))
+                    lp.y = (startY + dy).coerceIn(minY, maxY)
+                    safeUpdateLayout(lp)
                     true
                 }
                 MotionEvent.ACTION_UP -> {
                     if (!dragging) {
                         panelExpanded = !panelExpanded
                         updateUiState()
+                        clampWindowInsideScreen()
+                    } else if (!panelExpanded) {
+                        val viewW = bubble.width.takeIf { it > 0 } ?: dp(120)
+                        val centerX = lp.x + (viewW / 2)
+                        val targetX = if (centerX < screenW / 2) {
+                            marginX
+                        } else {
+                            (screenW - viewW - marginX).coerceAtLeast(marginX)
+                        }
+                        animateHorizontalSnap(lp.x, targetX)
                     }
                     true
                 }
@@ -231,91 +393,331 @@ class RideAssistForegroundService : Service() {
             }
         }
 
-        // Compact Expandable Panel
+        // 2. Expandable Floating Companion Window Card
+        val panelWidth = dp(286).coerceAtMost(resources.displayMetrics.widthPixels - dp(24))
         val panel = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
+            layoutParams = LinearLayout.LayoutParams(panelWidth, LinearLayout.LayoutParams.WRAP_CONTENT).apply {
+                topMargin = dp(8)
+            }
             setPadding(dp(14), dp(12), dp(14), dp(12))
             background = GradientDrawable().apply {
-                cornerRadius = dp(16).toFloat()
+                cornerRadius = dp(18).toFloat()
                 setColor(Color.parseColor("#0B1A33"))
                 setStroke(dp(1), Color.parseColor("#2563EB"))
             }
+            elevation = dp(10).toFloat()
             visibility = View.GONE
         }
 
-        val statusTv = TextView(this).apply {
-            setTextColor(Color.parseColor("#10B981"))
-            textSize = 13f
+        // Panel Header: Brand + Status Badge + Minimize + Hide X
+        val headerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            )
         }
-        val minFareTv = TextView(this).apply {
+
+        val titleTv = TextView(this).apply {
+            text = "RideAssist"
             setTextColor(Color.WHITE)
             textSize = 15f
-        }
-        val alertTv = TextView(this).apply {
-            setTextColor(Color.parseColor("#93C5FD"))
-            textSize = 12f
-            setPadding(0, dp(6), 0, dp(8))
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
 
-        val toggleButton = Button(this).apply {
-            text = "Toggle Assistant"
-            setOnClickListener {
-                val next = !RideAssistConfigStore.isAssistantActive(this@RideAssistForegroundService)
-                if (next && !RideAssistConfigStore.hasValidEntitlement(this@RideAssistForegroundService)) {
-                    lastAlertSummary = "Subscription expired — open RideAssist"
-                    updateUiState()
-                    return@setOnClickListener
-                }
-                RideAssistConfigStore.setAssistantActive(this@RideAssistForegroundService, next)
-                val map = Arguments.createMap().apply { putBoolean("active", next) }
-                RideAssistEventBus.emit("RideAssistOverlayToggled", map)
-                updateUiState()
+        val statusTv = TextView(this).apply {
+            text = "ACTIVE"
+            setTextColor(Color.WHITE)
+            textSize = 10.5f
+            typeface = Typeface.DEFAULT_BOLD
+            setPadding(dp(8), dp(3), dp(8), dp(3))
+            background = makePillDrawable("#10B981", null, 12)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(8)
             }
         }
 
-        val openBtn = Button(this).apply {
-            text = "Open Ride App"
-            setOnClickListener {
-                val targetPkg = lastAlertPackage
-                    ?: RideAssistConfigStore.getEnabledPackages(this@RideAssistForegroundService).firstOrNull()
-                if (targetPkg != null) {
-                    val launch = packageManager.getLaunchIntentForPackage(targetPkg)
-                    if (launch != null) {
-                        launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                        startActivity(launch)
-                    }
-                }
+        val minimizeBtn = TextView(this).apply {
+            text = "—"
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            background = makePillDrawable("#1E293B", null, 8)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(6)
             }
-        }
-
-        val closeBtn = Button(this).apply {
-            text = "Close Panel"
             setOnClickListener {
                 panelExpanded = false
                 updateUiState()
             }
         }
 
-        panel.addView(statusTv)
-        panel.addView(minFareTv)
-        panel.addView(alertTv)
-        panel.addView(toggleButton)
-        panel.addView(openBtn)
-        panel.addView(closeBtn)
+        val closeWindowBtn = TextView(this).apply {
+            text = "✕"
+            setTextColor(Color.parseColor("#FCA5A5"))
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+            gravity = Gravity.CENTER
+            setPadding(dp(8), dp(2), dp(8), dp(2))
+            background = makePillDrawable("#3B1621", null, 8)
+            setOnClickListener {
+                RideAssistConfigStore.setFloatingEnabled(this@RideAssistForegroundService, false)
+                stopSelf()
+            }
+        }
+
+        headerRow.addView(titleTv)
+        headerRow.addView(statusTv)
+        headerRow.addView(minimizeBtn)
+        headerRow.addView(closeWindowBtn)
+
+        // Fare Rule + Quick -₹50 / +₹50 Row
+        val fareCard = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(11), dp(9), dp(11), dp(9))
+            background = makePillDrawable("#13284A", "#1E3A6E", 12)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+
+        val fareRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val fareRuleTv = TextView(this).apply {
+            setTextColor(Color.WHITE)
+            textSize = 14f
+            typeface = Typeface.DEFAULT_BOLD
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        val minusFareBtn = makeActionButton("-₹50", "#1E293B", "#E2E8F0", "#334155") {
+            adjustMinimumFare(-50)
+        }.apply {
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                marginEnd = dp(6)
+            }
+        }
+
+        val plusFareBtn = makeActionButton("+₹50", "#1E293B", "#E2E8F0", "#334155") {
+            adjustMinimumFare(50)
+        }.apply {
+            setPadding(dp(9), dp(5), dp(9), dp(5))
+        }
+
+        fareRow.addView(fareRuleTv)
+        fareRow.addView(minusFareBtn)
+        fareRow.addView(plusFareBtn)
+
+        val routeTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#93C5FD"))
+            textSize = 11.5f
+            setPadding(0, dp(5), 0, 0)
+        }
+
+        fareCard.addView(fareRow)
+        fareCard.addView(routeTv)
+
+        // Eligible Ride Alert Card
+        val alertBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(11), dp(9), dp(11), dp(9))
+            background = makePillDrawable("#0F2442", "#2563EB", 12)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(8)
+            }
+        }
+
+        val alertTitleTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#6EE7B7"))
+            textSize = 13f
+            typeface = Typeface.DEFAULT_BOLD
+        }
+        val alertSubTv = TextView(this).apply {
+            setTextColor(Color.parseColor("#CBD5E1"))
+            textSize = 11.5f
+            setPadding(0, dp(3), 0, 0)
+        }
+
+        alertBox.addView(alertTitleTv)
+        alertBox.addView(alertSubTv)
+
+        // Primary Controls Row: Turn ON/OFF + Open Ride App
+        val primaryActionsRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(10)
+            }
+        }
+
+        val toggleButton = makeActionButton("Turn OFF", "#10B981") {
+            val next = !RideAssistConfigStore.isAssistantActive(this@RideAssistForegroundService)
+            if (next && !RideAssistConfigStore.hasValidEntitlement(this@RideAssistForegroundService)) {
+                lastAlertHeadline = "Subscription required"
+                lastAlertDetails = "Open RideAssist to renew your plan."
+                hasActiveAlert = false
+                updateUiState()
+                return@makeActionButton
+            }
+            RideAssistConfigStore.setAssistantActive(this@RideAssistForegroundService, next)
+            try {
+                val map = Arguments.createMap().apply { putBoolean("active", next) }
+                RideAssistEventBus.emit("RideAssistOverlayToggled", map)
+            } catch (_: Exception) {
+                // Non-fatal
+            }
+            updateUiState()
+            updateForegroundNotification()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginEnd = dp(6)
+            }
+        }
+
+        val openRideBtn = makeActionButton("Open Ride App", "#2563EB") {
+            val targetPkg = lastAlertPackage
+                ?: RideAssistConfigStore.getEnabledPackages(this@RideAssistForegroundService).firstOrNull()
+            if (targetPkg != null) {
+                val launch = packageManager.getLaunchIntentForPackage(targetPkg)
+                if (launch != null) {
+                    launch.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    startActivity(launch)
+                    panelExpanded = false
+                    updateUiState()
+                } else {
+                    lastAlertHeadline = "Ride app not installed"
+                    lastAlertDetails = "Package $targetPkg was not found on this phone."
+                    updateUiState()
+                }
+            }
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+
+        primaryActionsRow.addView(toggleButton)
+        primaryActionsRow.addView(openRideBtn)
+
+        // Secondary Row: Open RideAssist Dashboard
+        val openDashboardBtn = makeActionButton("Open RideAssist Dashboard", "#1E293B", "#E2E8F0", "#334155") {
+            val openMain = Intent(this@RideAssistForegroundService, MainActivity::class.java).apply {
+                flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP
+            }
+            startActivity(openMain)
+            panelExpanded = false
+            updateUiState()
+        }.apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT
+            ).apply {
+                topMargin = dp(7)
+            }
+        }
+
+        panel.addView(headerRow)
+        panel.addView(fareCard)
+        panel.addView(alertBox)
+        panel.addView(primaryActionsRow)
+        panel.addView(openDashboardBtn)
 
         container.addView(bubble)
         container.addView(panel)
 
-        bubbleView = bubble
+        bubbleContainer = bubble
+        bubbleDot = dot
+        bubbleLabel = labelTv
         panelView = panel
-        statusText = statusTv
-        minFareText = minFareTv
-        alertText = alertTv
+        statusBadge = statusTv
+        fareRuleText = fareRuleTv
+        routeText = routeTv
+        alertCard = alertBox
+        alertTitleText = alertTitleTv
+        alertSubText = alertSubTv
         toggleBtn = toggleButton
-        openAppBtn = openBtn
+        openRideAppBtn = openRideBtn
         rootContainer = container
 
-        windowManager?.addView(container, params)
+        return try {
+            windowManager?.addView(container, params)
+            true
+        } catch (ex: Exception) {
+            Log.e(TAG, "Failed to attach floating window overlay: ${ex.message}", ex)
+            rootContainer = null
+            false
+        }
+    }
+
+    private fun adjustMinimumFare(delta: Int) {
+        val current = RideAssistConfigStore.getMinimumFare(this)
+        val next = (current + delta).coerceIn(50, 50000)
+        RideAssistConfigStore.setMinimumFare(this, next)
+        try {
+            val map = Arguments.createMap().apply { putInt("minimumFareInr", next) }
+            RideAssistEventBus.emit("RideAssistFareUpdated", map)
+        } catch (_: Exception) {
+            // Non-fatal
+        }
+        updateUiState()
+        updateForegroundNotification()
+    }
+
+    private fun animateHorizontalSnap(fromX: Int, toX: Int) {
+        val lp = layoutParams ?: return
+        edgeSnapAnimator?.cancel()
+        edgeSnapAnimator = ValueAnimator.ofInt(fromX, toX).apply {
+            duration = 180L
+            interpolator = DecelerateInterpolator()
+            addUpdateListener { anim ->
+                lp.x = anim.animatedValue as Int
+                safeUpdateLayout(lp)
+            }
+            start()
+        }
+    }
+
+    private fun clampWindowInsideScreen() {
+        val lp = layoutParams ?: return
+        val screenW = resources.displayMetrics.widthPixels
+        val marginX = dp(10)
+        if (panelExpanded) {
+            val panelW = dp(286).coerceAtMost(screenW - dp(24))
+            lp.x = lp.x.coerceIn(marginX, (screenW - panelW - marginX).coerceAtLeast(marginX))
+            safeUpdateLayout(lp)
+        }
+    }
+
+    private fun safeUpdateLayout(lp: WindowManager.LayoutParams) {
+        try {
+            rootContainer?.let { windowManager?.updateViewLayout(it, lp) }
+        } catch (_: Exception) {
+            // View detached during teardown
+        }
     }
 
     private fun updateUiState() {
@@ -327,26 +729,44 @@ class RideAssistForegroundService : Service() {
         val fromLoc = RideAssistConfigStore.getFromLocation(this)
         val toLoc = RideAssistConfigStore.getToLocation(this)
 
-        bubbleView?.apply {
-            text = if (active) "$op₹$minFare" else "OFF"
-            (background as? GradientDrawable)?.setColor(
-                Color.parseColor(if (active) "#10B981" else "#64748B")
-            )
-        }
-        statusText?.text = if (active) "ASSISTANT ACTIVE" else "ASSISTANT OFF"
-        statusText?.setTextColor(Color.parseColor(if (active) "#10B981" else "#94A3B8"))
-        val routeSummary = if (routeOn && (!fromLoc.isNullOrBlank() || !toLoc.isNullOrBlank())) {
-            "\nRoute: ${fromLoc ?: "Any"} → ${toLoc ?: "Any"}"
+        val accentHex = if (active) "#10B981" else "#64748B"
+        (bubbleDot?.background as? GradientDrawable)?.setColor(Color.parseColor(accentHex))
+        (bubbleContainer?.background as? GradientDrawable)?.setStroke(dp(2), Color.parseColor(accentHex))
+        bubbleLabel?.text = if (active) "$op₹$minFare" else "OFF"
+
+        statusBadge?.text = if (active) "ACTIVE" else "OFF"
+        (statusBadge?.background as? GradientDrawable)?.setColor(Color.parseColor(accentHex))
+
+        fareRuleText?.text = "Fare $op ₹$minFare • ${delaySec}s"
+        routeText?.text = if (routeOn && (!fromLoc.isNullOrBlank() || !toLoc.isNullOrBlank())) {
+            "Route: ${fromLoc ?: "Any"} → ${toLoc ?: "Any"}"
         } else {
-            ""
+            "Route: All pickup & drop areas"
         }
-        minFareText?.text = "Fare: $op ₹$minFare • ${delaySec}s delay$routeSummary"
-        alertText?.text = lastAlertSummary
+
+        alertTitleText?.text = lastAlertHeadline
+        alertTitleText?.setTextColor(Color.parseColor(if (hasActiveAlert) "#34D399" else "#93C5FD"))
+        alertSubText?.text = lastAlertDetails
+        alertCard?.background = makePillDrawable(
+            if (hasActiveAlert) "#0B3228" else "#0F2442",
+            if (hasActiveAlert) "#10B981" else "#2563EB",
+            12
+        )
+
         toggleBtn?.text = if (active) "Turn OFF" else "Turn ON"
+        toggleBtn?.background = makePillDrawable(if (active) "#DC2626" else "#10B981", null, 10)
+        openRideAppBtn?.text = if (!lastAlertPlatform.isNullOrBlank()) {
+            "Open ${lastAlertPlatform!!.split(" ").first()}"
+        } else {
+            "Open Ride App"
+        }
+
         panelView?.visibility = if (panelExpanded) View.VISIBLE else View.GONE
     }
 
     override fun onDestroy() {
+        edgeSnapAnimator?.cancel()
+        edgeSnapAnimator = null
         handler.removeCallbacksAndMessages(null)
         try {
             rootContainer?.let { windowManager?.removeViewImmediate(it) }
@@ -356,6 +776,7 @@ class RideAssistForegroundService : Service() {
         rootContainer = null
         windowManager = null
         isRunning = false
+        emitOverlayState(false)
         super.onDestroy()
     }
 }

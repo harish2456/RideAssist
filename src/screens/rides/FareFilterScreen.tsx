@@ -578,6 +578,40 @@ export const FareFilterScreen: React.FC<Props> = ({ navigation, route }) => {
         />
       ) : null}
 
+      {/* Floating Window Permission Readiness */}
+      {RideAssistNative.isAvailable() ? (
+        <Card style={{ gap: spacing.sm }}>
+          <View style={styles.rowBetween}>
+            <View style={{ flex: 1 }}>
+              <Text style={[typography.h3, { color: palette.textPrimary }]}>
+                Floating Window Over Ride Apps
+              </Text>
+              <Text style={[typography.caption, { color: palette.textMuted }]}>
+                {androidPermissions.overlayPermissionGranted
+                  ? 'Ready — floating bubble will appear automatically on activation'
+                  : 'Grant "Display over other apps" so the floating bubble stays visible over Uber/Rapido'}
+              </Text>
+            </View>
+            <Badge
+              label={androidPermissions.overlayPermissionGranted ? 'READY' : 'ENABLE'}
+              tone={androidPermissions.overlayPermissionGranted ? 'success' : 'warning'}
+            />
+          </View>
+          {!androidPermissions.overlayPermissionGranted ? (
+            <PrimaryButton
+              label="Grant Display Over Other Apps"
+              variant="outline"
+              icon="smartphone"
+              onPress={async () => {
+                await RideAssistNative.requestOverlayPermission();
+                await refreshPermissions();
+              }}
+              style={{ paddingVertical: 10 }}
+            />
+          ) : null}
+        </Card>
+      ) : null}
+
       {/* E. Confirm & Activate Assistant + Save Settings Only */}
       <View style={{ gap: spacing.sm }}>
         <PrimaryButton

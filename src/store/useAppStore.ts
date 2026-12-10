@@ -328,6 +328,7 @@ interface AppStoreState {
   ) => Promise<{ ok: boolean; error?: string; code?: string; overlayStarted?: boolean }>;
   toggleAssistant: (nextActive: boolean) => Promise<{ ok: boolean; error?: string; code?: string }>;
   toggleFloatingOverlay: (enable: boolean) => Promise<{ ok: boolean; error?: string; code?: string }>;
+  syncOverlayStateFromNative: (running: boolean, active?: boolean) => void;
   updatePreferences: (updates: Partial<RidePreferences>) => Promise<void>;
   togglePlatform: (platformId: string, isEnabled: boolean) => Promise<void>;
   ingestRideNotification: (
@@ -778,17 +779,30 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
       if (RideAssistNative.isAvailable()) {
         const perms = await RideAssistNative.getPermissionStatus();
         if (perms.overlayPermissionGranted) {
+          if (!perms.postNotificationsGranted) {
+            await RideAssistNative.requestPostNotificationsPermission().catch(() => undefined);
+          }
           await RideAssistNative.startFloatingAssistant();
           overlayStarted = true;
         }
         const refreshedPerms = await get().refreshPermissions();
+        const effectiveOverlayRunning = overlayStarted || Boolean(refreshedPerms.floatingServiceRunning);
         set({
+          androidPermissions: {
+            ...refreshedPerms,
+            floatingServiceRunning: effectiveOverlayRunning,
+          },
           preferences: {
             ...savedPrefs,
             assistantActive: Boolean(refreshedPerms.assistantServiceActive),
-            floatingOverlayEnabled: Boolean(refreshedPerms.floatingServiceRunning),
+            floatingOverlayEnabled: effectiveOverlayRunning,
           },
         });
+        if (overlayStarted) {
+          setTimeout(() => {
+            void get().refreshPermissions();
+          }, 400);
+        }
       } else {
         set({ preferences: savedPrefs });
       }
@@ -896,11 +910,40 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
 
       if (RideAssistNative.isAvailable()) {
         if (enable) {
+          const perms = await RideAssistNative.getPermissionStatus();
+          if (!perms.postNotificationsGranted) {
+            await RideAssistNative.requestPostNotificationsPermission().catch(() => undefined);
+          }
           await RideAssistNative.startFloatingAssistant();
+          set({
+            androidPermissions: {
+              ...get().androidPermissions,
+              floatingServiceRunning: true,
+            },
+            preferences: {
+              ...get().preferences,
+              floatingOverlayEnabled: true,
+            },
+          });
+          setTimeout(() => {
+            void get().refreshPermissions();
+          }, 400);
         } else {
           await RideAssistNative.stopFloatingAssistant();
+          set({
+            androidPermissions: {
+              ...get().androidPermissions,
+              floatingServiceRunning: false,
+            },
+            preferences: {
+              ...get().preferences,
+              floatingOverlayEnabled: false,
+            },
+          });
+          setTimeout(() => {
+            void get().refreshPermissions();
+          }, 300);
         }
-        await get().refreshPermissions();
       }
       return { ok: true };
     } catch (err) {
@@ -911,6 +954,21 @@ export const useAppStore = create<AppStoreState>((set, get) => ({
         error: err instanceof Error ? err.message : 'Unable to update floating overlay.',
       };
     }
+  },
+
+  syncOverlayStateFromNative: (running, active) => {
+    set((state) => ({
+      androidPermissions: {
+        ...state.androidPermissions,
+        floatingServiceRunning: running,
+        assistantServiceActive: active !== undefined ? active : state.androidPermissions.assistantServiceActive,
+      },
+      preferences: {
+        ...state.preferences,
+        floatingOverlayEnabled: running,
+        assistantActive: active !== undefined ? active : state.preferences.assistantActive,
+      },
+    }));
   },
 
   updatePreferences: async (updates) => {
